@@ -50,10 +50,12 @@ int main(int argc, char **argv) {
       options.after = afterTemp->path.string();
     }
     int beforeSkipped = 0, afterSkipped = 0;
-    Functions before = compileTree(options.before, options, "before", beforeSkipped);
-    Functions after = compileTree(options.after, options, "after", afterSkipped);
+    int beforeHidden = 0, afterHidden = 0;
+    Functions before = compileTree(options.before, options, "before", beforeSkipped, beforeHidden);
+    Functions after = compileTree(options.after, options, "after", afterSkipped, afterHidden);
     Result result = compare(before, after, options.ignore);
     result.skipped = beforeSkipped + afterSkipped;
+    result.hiddenSystem = beforeHidden + afterHidden;
     output(result, before, after, options.json, options.showDiff);
     return result.changed ? 1 : 0;
   } catch (const exception &error) {

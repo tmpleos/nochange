@@ -48,7 +48,8 @@ void output(const Result &result, const Functions &before,
       first = false;
       cout << '"' << key << "\":" << count(key);
     }
-    cout << ",\"skipped\":" << result.skipped;
+    cout << ",\"skipped\":" << result.skipped
+         << ",\"hidden_system\":" << result.hiddenSystem;
     cout << "},\"functions\":[";
     first = true;
     for (const auto &[name, state] : status) {
@@ -64,7 +65,8 @@ void output(const Result &result, const Functions &before,
   cout << status.size() << " functions: " << count("identical-after-compile")
        << " identical after compilation, " << count("changed") << " changed, "
        << count("added") << " added, " << count("removed") << " removed, "
-       << result.skipped << " skipped files\n";
+       << result.skipped << " skipped files, " << result.hiddenSystem
+       << " system-header functions hidden\n";
   if (result.skipped)
     cout << "WARNING: " << result.skipped
          << " files failed to compile and were skipped across the two trees; "

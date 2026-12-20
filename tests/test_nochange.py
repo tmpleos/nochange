@@ -32,13 +32,14 @@ class VerifierTests(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stderr + result.stdout)
         payload = json.loads(result.stdout)
         self.assertEqual(payload['summary'], expected)
-        self.assertEqual(sum(value for key, value in expected.items() if key != 'skipped'),
+        self.assertEqual(sum(value for key, value in expected.items() if key not in ('skipped', 'hidden_system')),
                          len(payload['functions']))
         return result, payload
 
-    def summary(self, identical=0, changed=0, added=0, removed=0, skipped=0):
+    def summary(self, identical=0, changed=0, added=0, removed=0, skipped=0, hidden_system=0):
         return {'identical-after-compile': identical, 'changed': changed,
-                'added': added, 'removed': removed, 'skipped': skipped}
+                'added': added, 'removed': removed, 'skipped': skipped,
+                'hidden_system': hidden_system}
 
     def test_keep_going_skips_broken_file_and_preserves_exit_codes(self):
         (self.before / 'broken.c').write_text('broken code!')
@@ -136,6 +137,45 @@ class VerifierTests(unittest.TestCase):
         ]))
         result = self.run_rv()
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_jobs_validation(self):
+        for value in ('0', '-1', 'abc', '999999999999999999999999'):
+            result = self.run_rv('--jobs', value)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('jobs must be a positive integer', result.stderr)
+
+    def test_parallel_matches_serial(self):
+        for root in (self.before, self.after):
+            (root / 'a.cpp').write_text('int f() { return 1; }')
+            (root / 'b.cpp').write_text('int f() { return 2; }')
+            (root / 'bad.cpp').write_text('broken code!')
+        (self.after / 'a.cpp').write_text('int f() { return 3; }')
+        for extra in (('--json',), ('--diff',)):
+            serial = self.run_rv('--jobs', '1', '--keep-going', *extra)
+            parallel = self.run_rv('--jobs', '4', '--keep-going', *extra)
+            self.assertEqual((serial.returncode, serial.stdout, serial.stderr),
+                             (parallel.returncode, parallel.stdout, parallel.stderr))
+
+    def test_system_header_filter_and_project_header(self):
+        for root in (self.before, self.after):
+            (root / 'own.h').write_text('inline int own() { return 1; }')
+            (root / 'case.cpp').write_text(
+                '#include <vector>\n#include <string>\n#include "own.h"\n'
+                'int f() { std::vector<std::string> v; v.push_back("x"); return own() + v.size(); }\n')
+        (self.after / 'own.h').write_text('inline int own() { return 2; }')
+        base = self.run_rv('--json', '--opt-level', '0')
+        full = self.run_rv('--json', '--opt-level', '0', '--include-system')
+        self.assertEqual(base.returncode, 1, base.stderr)
+        self.assertEqual(full.returncode, 1, full.stderr)
+        filtered = json.loads(base.stdout)
+        unfiltered = json.loads(full.stdout)
+        self.assertGreater(filtered['summary']['hidden_system'], 0)
+        self.assertEqual(unfiltered['summary']['hidden_system'], 0)
+        self.assertGreater(len(unfiltered['functions']), len(filtered['functions']))
+        own = [f for f in filtered['functions'] if 'own' in f['name']]
+        self.assertEqual(len(own), 1)
+        self.assertEqual(own[0]['status'], 'changed')
+        self.assertIn('system-header functions hidden', self.run_rv('--opt-level', '0').stdout)
 
     def test_git_tree_input(self):
         # Use a private throwaway repository so the test never depends on the caller's cwd.

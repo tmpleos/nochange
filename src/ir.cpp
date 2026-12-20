@@ -102,3 +102,30 @@ map<string, string> functions(const string &ir) {
   }
   return out;
 }
+
+map<string, fs::path> definingFiles(const string &ir) {
+  map<string, fs::path> files;
+  map<string, fs::path> diFiles;
+  map<string, string> scopes;
+  regex fileRe(R"re(^!([0-9]+) = !DIFile\(filename: "([^"]*)", directory: "([^"]*)")re");
+  regex scopeRe(R"(^!([0-9]+) = (?:distinct )?!DISubprogram\(.*\bfile: !([0-9]+))");
+  regex defineRe(R"(^define .*@((?:"[^"]+"|[-A-Za-z$._0-9]+))\(.*!dbg !([0-9]+))");
+  istringstream in(ir);
+  string line;
+  smatch m;
+  while (getline(in, line)) {
+    if (regex_search(line, m, fileRe))
+      diFiles[m[1]] = fs::path(string(m[3])) / string(m[2]);
+    else if (regex_search(line, m, scopeRe))
+      scopes[m[1]] = m[2];
+    else if (regex_search(line, m, defineRe))
+      files[m[1]] = fs::path("@scope:" + string(m[2]));
+  }
+  for (auto &[name, path] : files) {
+    string scope = path.string().substr(7);
+    auto it = scopes.find(scope);
+    path = it != scopes.end() && diFiles.count(it->second)
+               ? diFiles.at(it->second) : fs::path();
+  }
+  return files;
+}

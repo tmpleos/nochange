@@ -38,7 +38,7 @@ Use it in CI: the exit code is 0 when nothing changed, 1 when functions changed,
 
 ```
 nochange --before <dir|git-rev> --after <dir|git-rev>
-         [--json] [--diff] [--keep-going]
+         [--json] [--diff] [--keep-going] [--jobs N] [--include-system]
          [--include <glob>] [--exclude <glob>]
          [--opt-level 0..3] [--ignore <regex>]
          [-- <compile flags>]
@@ -47,6 +47,8 @@ nochange --before <dir|git-rev> --after <dir|git-rev>
 - Directories are scanned for `.c`, `.cc`, `.cpp` and `.cxx` files. A `compile_commands.json` in either root supplies that tree's flags, and extra flags after `--` apply to both trees.
 - A git revision (commit or tree) is archived into a temporary directory and removed afterward. Run `nochange` from inside the repository.
 - `--diff` prints the normalized IR diff for each changed function. `--json` prints a machine-readable summary.
+- `--jobs N` compiles up to N files at once (default: hardware concurrency; minimum 1). Output order and results are stable across job counts.
+- System-header function definitions are hidden by default; `--include-system` shows them. Human and JSON summaries count hidden definitions across both trees. Functions defined in project headers remain visible.
 - `--include` and `--exclude` are repeatable globs relative to each tree root (`*` and `?` stay within a directory, `**` crosses directories). Includes form a union and excludes win. There is no automatic vendor exclusion.
 - `--keep-going` warns on stderr for each file that fails to compile and continues. The summary and JSON `summary.skipped` count those files, and a nonzero count means the comparison is incomplete. Without it, a compile failure exits 2.
 
@@ -63,10 +65,6 @@ Library files only, compiled at `-O2`, comparing consecutive release tags:
 
 These are feature and bug-fix releases, not pure refactors, so this shows the tool working on real code rather than proving any release safe. On a whole repository, use `--include` or `--exclude` to skip vendored test code, or `--keep-going` to skip files that do not compile (the summary then reports them as skipped).
 
-## Related work
-
-[`tryhard-26/irdiff`](https://github.com/tryhard-26/irdiff) also diffs LLVM IR, to explain what changed. nochange answers a narrower question: which functions are identical after compilation, with exit codes for CI.
-
 ## Limitations
 
-IR equality is sufficient, not necessary, for equivalent behavior. Different IR can still behave identically; the tool reports it as changed. Results are specific to the Clang version, optimization level, target, and compile flags. It compares emitted function definitions, not whole program behavior or linked libraries. It strips debug metadata and compiler-inferred return ranges; source-level contracts represented only in those annotations are outside the comparison. Functions optimized away by Clang do not appear in results. Cross-translation-unit optimization and conditional build selection are not modeled.
+IR equality is sufficient, not necessary, for equivalent behavior. Different IR can still behave identically; the tool reports it as changed. Results are specific to the Clang version, optimization level, target, and compile flags. It compares emitted function definitions, not whole program behavior or linked libraries. It strips debug metadata and compiler-inferred return ranges; source-level contracts represented only in those annotations are outside the comparison. Functions optimized away by Clang do not appear in results. System-header detection uses Clang source locations and its system include paths; functions without a usable definition location remain visible. Cross-translation-unit optimization and conditional build selection are not modeled.

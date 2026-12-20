@@ -1,9 +1,11 @@
 #include "nochange.h"
 #include <stdexcept>
+#include <thread>
+#include <limits>
 using namespace std;
 string usage() {
   return "usage: nochange --before <dir|git-rev> --after <dir|git-rev> [--json] "
-         "[--diff] [--keep-going] [--include <glob>] [--exclude <glob>] "
+         "[--diff] [--keep-going] [--jobs N] [--include-system] [--include <glob>] [--exclude <glob>] "
          "[--opt-level 0..3] [--ignore <regex>] [-- compile flags]\n"
          "       nochange --help\n"
          "Globs match paths relative to each tree root; * and ? match within a "
@@ -12,6 +14,7 @@ string usage() {
 }
 Options parseArgs(int argc, char **argv) {
   Options options;
+  options.jobs = max(1u, thread::hardware_concurrency());
   for (int i = 1; i < argc; ++i) {
     string arg = argv[i];
     auto value = [&]() {
@@ -27,6 +30,21 @@ Options parseArgs(int argc, char **argv) {
       options.json = true;
     else if (arg == "--diff")
       options.showDiff = true;
+    else if (arg == "--include-system")
+      options.includeSystem = true;
+    else if (arg == "--jobs") {
+      string n = value();
+      if (n.empty() || n.find_first_not_of("0123456789") != string::npos)
+        throw runtime_error("jobs must be a positive integer");
+      try {
+        unsigned long parsed = stoul(n);
+        if (parsed == 0 || parsed > numeric_limits<unsigned>::max())
+          throw runtime_error("jobs must be a positive integer");
+        options.jobs = static_cast<unsigned>(parsed);
+      } catch (const out_of_range &) {
+        throw runtime_error("jobs must be a positive integer");
+      }
+    }
     else if (arg == "--keep-going")
       options.keepGoing = true;
     else if (arg == "--include")

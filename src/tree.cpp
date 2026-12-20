@@ -4,7 +4,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <atomic>
+#include <thread>
+#include <exception>
 #include <regex>
+#include <sstream>
 #include <stdexcept>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -92,39 +96,120 @@ static vector<fs::path> sources(const fs::path &root, const Options &options) {
   sort(v.begin(), v.end());
   return v;
 }
-map<string, string> compileTree(const fs::path &root, const Options &options,
-                                const string &side, int &skipped) {
-  map<string, string> all;
+static vector<fs::path> systemPaths(const string &compiler) {
+  string probe = run(compiler + " -E -x c++ - -v < /dev/null");
+  vector<fs::path> paths;
+  istringstream in(probe);
+  string line;
+  bool reading = false;
+  while (getline(in, line)) {
+    if (line.find("#include <...> search starts here:") != string::npos) {
+      reading = true;
+      continue;
+    }
+    if (line.find("End of search list.") != string::npos)
+      reading = false;
+    else if (reading) {
+      line = trim(line);
+      auto framework = line.find(" (framework directory)");
+      if (framework != string::npos)
+        line.resize(framework);
+      if (!line.empty() && line[0] == '/')
+        paths.push_back(fs::weakly_canonical(line));
+    }
+  }
+  return paths;
+}
+static bool under(const fs::path &path, const fs::path &root) {
+  auto p = path.begin(), r = root.begin();
+  for (; r != root.end(); ++r, ++p)
+    if (p == path.end() || *p != *r)
+      return false;
+  return true;
+}
+struct Compiled {
+  Functions funcs;
+  map<string, fs::path> definitions;
+  string error;
+};
+Functions compileTree(const fs::path &root, const Options &options,
+                      const string &side, int &skipped, int &hiddenSystem) {
+  Functions all;
   auto db = database(root);
   auto files = sources(root, options);
-  for (auto &f : files) {
-    const Entry *e = nullptr;
-    for (auto &x : db)
-      if (fs::weakly_canonical(x.file) == fs::weakly_canonical(f)) {
-        e = &x;
-        break;
+  vector<Compiled> results(files.size());
+  const fs::path project = fs::weakly_canonical(root);
+  vector<fs::path> cppSystem, cSystem;
+  if (!options.includeSystem && !files.empty()) {
+    cppSystem = systemPaths("clang++");
+    cSystem = systemPaths("clang");
+  }
+  atomic<size_t> next{0};
+  auto worker = [&] {
+    size_t i;
+    while ((i = next.fetch_add(1)) < files.size()) {
+      const auto &f = files[i];
+      const Entry *e = nullptr;
+      for (const auto &x : db)
+        if (fs::weakly_canonical(x.file) == fs::weakly_canonical(f)) {
+          e = &x;
+          break;
+        }
+      string compiler = f.extension() == ".c" ? "clang" : "clang++";
+      string cmd = compiler + " -O" + to_string(options.opt) +
+                   " -S -emit-llvm -o - ";
+      for (const auto &x : flags(e, f, root))
+        cmd += quote(x) + " ";
+      for (const auto &x : options.extra)
+        cmd += quote(x) + " ";
+      cmd += "-gline-tables-only " + quote(f.string());
+      try {
+        string ir = run(cmd);
+        results[i].funcs = functions(ir);
+        if (!options.includeSystem)
+          results[i].definitions = definingFiles(ir);
+      } catch (const exception &error) {
+        results[i].error = error.what();
       }
-    string compiler = f.extension() == ".c" ? "clang" : "clang++";
-    string cmd = compiler + " -O" + to_string(options.opt) + " -S -emit-llvm -g0 -o - ";
-    for (auto &x : flags(e, f, root))
-      cmd += quote(x) + " ";
-    for (auto &x : options.extra)
-      cmd += quote(x) + " ";
-    cmd += quote(f.string());
-    string ir;
-    try {
-      ir = run(cmd);
-    } catch (const runtime_error &error) {
+    }
+  };
+  vector<thread> threads;
+  unsigned workers = min<size_t>(options.jobs, files.size());
+  for (unsigned i = 1; i < workers; ++i)
+    threads.emplace_back(worker);
+  worker();
+  for (auto &thread : threads)
+    thread.join();
+  for (size_t i = 0; i < files.size(); ++i) {
+    auto &result = results[i];
+    const auto &f = files[i];
+    if (!result.error.empty()) {
       if (!options.keepGoing)
-        throw;
+        throw runtime_error(result.error);
       ++skipped;
       cerr << "nochange: warning: skipped " << side << "/"
            << fs::relative(f, root).generic_string()
-           << " (compilation failed): " << error.what() << '\n';
+           << " (compilation failed): " << result.error << '\n';
       continue;
     }
-    auto funcs = functions(ir);
-    for (auto &[n, ir] : funcs) {
+    for (auto &[n, ir] : result.funcs) {
+      if (!options.includeSystem) {
+        auto it = result.definitions.find(n);
+        if (it != result.definitions.end() && !it->second.empty()) {
+          fs::path definition = it->second;
+          if (definition.is_relative())
+            definition = f.parent_path() / definition;
+          definition = fs::weakly_canonical(definition);
+          const auto &system = f.extension() == ".c" ? cSystem : cppSystem;
+          if (!under(definition, project) &&
+              any_of(system.begin(), system.end(), [&](const fs::path &p) {
+                return under(definition, p);
+              })) {
+            ++hiddenSystem;
+            continue;
+          }
+        }
+      }
       string key = n;
       if (all.count(key))
         key = n + " [" + fs::relative(f, root).string() + "]";
