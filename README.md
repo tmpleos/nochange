@@ -1,32 +1,54 @@
 # nochange
 
-Compare optimized LLVM IR to find which C and C++ functions changed after a refactor.
+**Did that refactor actually change anything?**
 
-## Build
+`nochange` compiles the code before and after a change, normalizes the optimized LLVM IR of every function, and tells you which functions are identical after compilation and which really differ. Renames, reformatting, comment edits and helpers that get inlined drop out. A quietly changed `>` does not.
 
-Requires CMake, a C++20 compiler, Clang/Clang++, and Python 3 for tests.
+![nochange catching a one-character change hidden in a refactor](docs/demo.gif)
+
+The demo is in [`examples/`](examples): three renames, an extracted helper and one `>` turned into `>=`. 26 source lines differ, and `nochange` points at the one function that behaves differently.
+
+## Why
+
+Large rewrites, whether by hand or by an AI tool, are hard to review line by line. Tests only catch what they cover. Comparing compiled output gives a different, cheap signal: the functions you can stop worrying about, and a short list to read closely.
+
+## Quick start
+
+Requires CMake, a C++20 compiler, Clang, and Python 3 (tests only). Linux is the tested platform.
 
 ```sh
-cmake -S . -B /tmp/nochange-build
-cmake --build /tmp/nochange-build
-ctest --test-dir /tmp/nochange-build --output-on-failure
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+
+build/nochange --before examples/before --after examples/after
+# 4 functions: 3 identical after compilation, 1 changed, 0 added, 0 removed, 0 skipped files
+# changed: count_over
 ```
 
-## Demo
+Compare two git revisions from inside a repository:
 
 ```sh
-mkdir -p before after
-printf 'int f(int x) { int value=x+1; return value*2; }\n' > before/example.cpp
-printf 'int f(int x) { int renamed=x+1; return renamed*2; }\n' > after/example.cpp
-/tmp/nochange-build/nochange --before before --after after
-# 1 functions: 1 identical after compilation, 0 changed, 0 added, 0 removed, 0 skipped files
+nochange --before origin/main --after HEAD --exclude 'vendor/**' -- -Iinclude
 ```
 
-`nochange --before <dir|git-rev> --after <dir|git-rev> [--json] [--diff] [--keep-going] [--include <glob>] [--exclude <glob>] [--opt-level 0..3] [--ignore <regex>] [-- <compile flags>]`
+Use it in CI: the exit code is 0 when nothing changed, 1 when functions changed, were added or removed, and 2 on error. That makes it a gate for pull requests that claim to be "no functional change".
 
-Directory inputs are scanned for `.c`, `.cc`, `.cpp`, and `.cxx` files. A `compile_commands.json` in either root supplies that tree's flags. Extra flags apply to both trees. Git revision inputs are archived from the current Git repository into temporary directories in the current directory and removed afterward. Run `nochange` from inside the repository when using a revision; the revision may be a commit or tree object. Exit codes: 0 for no changes, 1 for changed/added/removed functions, 2 for errors.
+## Usage
 
-Repeat `--include` and `--exclude` to select paths relative to each tree root before compilation. `*` and `?` match within a directory; `**` matches across directories. Multiple includes form a union, and excludes take precedence. For example, `--exclude 'vendor/**'` skips vendored sources; there is no automatic vendor exclusion. `--keep-going` warns on stderr for each file that fails compilation and continues. The human summary and JSON `summary.skipped` count such files across both trees; a nonzero count means the comparison is incomplete. Without `--keep-going`, a compile failure exits 2.
+```
+nochange --before <dir|git-rev> --after <dir|git-rev>
+         [--json] [--diff] [--keep-going]
+         [--include <glob>] [--exclude <glob>]
+         [--opt-level 0..3] [--ignore <regex>]
+         [-- <compile flags>]
+```
+
+- Directories are scanned for `.c`, `.cc`, `.cpp` and `.cxx` files. A `compile_commands.json` in either root supplies that tree's flags, and extra flags after `--` apply to both trees.
+- A git revision (commit or tree) is archived into a temporary directory and removed afterward. Run `nochange` from inside the repository.
+- `--diff` prints the normalized IR diff for each changed function. `--json` prints a machine-readable summary.
+- `--include` and `--exclude` are repeatable globs relative to each tree root (`*` and `?` stay within a directory, `**` crosses directories). Includes form a union and excludes win. There is no automatic vendor exclusion.
+- `--keep-going` warns on stderr for each file that fails to compile and continues. The summary and JSON `summary.skipped` count those files, and a nonzero count means the comparison is incomplete. Without it, a compile failure exits 2.
 
 ## Example: cJSON releases
 
