@@ -1,0 +1,159 @@
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+RV = pathlib.Path(sys.argv[1])
+WORK = pathlib.Path(sys.argv[2])
+sys.argv = sys.argv[:1]
+
+
+class VerifierTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=WORK)
+        self.addCleanup(self.temp.cleanup)
+        self.root = pathlib.Path(self.temp.name)
+        self.before = self.root / 'before'
+        self.after = self.root / 'after'
+        self.before.mkdir()
+        self.after.mkdir()
+
+    def run_rv(self, *args, env=None):
+        return subprocess.run([str(RV), '--before', str(self.before), '--after', str(self.after), *args],
+                              cwd=WORK, env=env, text=True, capture_output=True)
+
+    def case(self, before, after, code, expected, *args):
+        (self.before / 'case.cpp').write_text(before)
+        (self.after / 'case.cpp').write_text(after)
+        result = self.run_rv('--json', *args)
+        self.assertEqual(result.returncode, code, result.stderr + result.stdout)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload['summary'], expected)
+        self.assertEqual(sum(value for key, value in expected.items() if key != 'skipped'),
+                         len(payload['functions']))
+        return result, payload
+
+    def summary(self, identical=0, changed=0, added=0, removed=0, skipped=0):
+        return {'identical-after-compile': identical, 'changed': changed,
+                'added': added, 'removed': removed, 'skipped': skipped}
+
+    def test_keep_going_skips_broken_file_and_preserves_exit_codes(self):
+        (self.before / 'broken.c').write_text('broken code!')
+        (self.after / 'broken.c').write_text('broken code!')
+        (self.before / 'case.cpp').write_text('int f() { return 1; }')
+        (self.after / 'case.cpp').write_text('int f() { return 1; }')
+        result = self.run_rv('--keep-going', '--json')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['summary'], self.summary(identical=1, skipped=2))
+        self.assertIn('warning: skipped before/broken.c', result.stderr)
+        self.assertIn('warning: skipped after/broken.c', result.stderr)
+        self.assertIn('WARNING: 2 files failed', self.run_rv('--keep-going').stdout)
+        (self.after / 'case.cpp').write_text('int f() { return 2; }')
+        changed = self.run_rv('--keep-going', '--json')
+        self.assertEqual(changed.returncode, 1, changed.stderr)
+        self.assertEqual(json.loads(changed.stdout)['summary'], self.summary(changed=1, skipped=2))
+
+    def test_exclude_avoids_compiling_broken_file(self):
+        for root in (self.before, self.after):
+            (root / 'vendor').mkdir()
+            (root / 'vendor' / 'broken.c').write_text('broken code!')
+            (root / 'case.cpp').write_text('int f() { return 1; }')
+        result = self.run_rv('--exclude', 'vendor/**', '--json')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['summary'], self.summary(identical=1))
+
+    def test_include_limits_scope(self):
+        for root in (self.before, self.after):
+            (root / 'broken.c').write_text('broken code!')
+            (root / 'src').mkdir()
+            (root / 'src' / 'good.cpp').write_text('int f() { return 1; }')
+        result = self.run_rv('--include', 'src/**/*.cpp', '--json')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['summary'], self.summary(identical=1))
+
+    def test_broken_file_aborts_without_keep_going(self):
+        (self.before / 'broken.c').write_text('broken code!')
+        result = self.run_rv()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('nochange:', result.stderr)
+
+    def test_rename_only(self):
+        _, payload = self.case('int f(int x) { int value=x+1; return value*2; }',
+                               'int f(int x) { int renamed=x+1; return renamed*2; }',
+                               0, self.summary(identical=1))
+        self.assertEqual(payload['functions'][0]['status'], 'identical-after-compile')
+
+    def test_extract_and_inline_at_o2(self):
+        self.case('int f(int x) { return (x+1)*2; }',
+                  'static inline int helper(int n) { return n+1; } int f(int x) { return helper(x)*2; }',
+                  0, self.summary(identical=1), '--opt-level', '2')
+
+    def test_logic_change_and_diff(self):
+        self.case('int f(int x) { return x+1; }', 'int f(int x) { return x+2; }',
+                  1, self.summary(changed=1))
+        result = self.run_rv('--diff')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('--- before/', result.stdout)
+        self.assertIn('+++ after/', result.stdout)
+
+    def test_operand_swap(self):
+        self.case('int f(int a, int b) { return a-b; }',
+                  'int f(int a, int b) { return b-a; }',
+                  1, self.summary(changed=1))
+
+    def test_added_and_removed(self):
+        _, payload = self.case('int old_fn() { return 1; }',
+                               'int new_fn() { return 1; }',
+                               1, self.summary(added=1, removed=1))
+        self.assertEqual({f['status'] for f in payload['functions']}, {'added', 'removed'})
+
+    def test_ignore(self):
+        self.case('int f() { return 1; }', 'int f() { return 2; }',
+                  0, self.summary(), '--ignore', 'f')
+
+    def test_error_exit_code(self):
+        result = subprocess.run([str(RV), '--opt-level', '9'], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('opt level must be 0..3', result.stderr)
+
+    def test_invalid_git_revision_is_error(self):
+        (self.after / 'case.cpp').write_text('int f() { return 7; }')
+        result = subprocess.run([str(RV), '--before', 'missing-revision-for-nochange-test',
+                                 '--after', str(self.after)], cwd=WORK,
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 2, result.stderr + result.stdout)
+        self.assertIn('nochange:', result.stderr)
+
+    def test_compile_database(self):
+        (self.before / 'case.cpp').write_text('int f() { return VALUE; }')
+        (self.after / 'case.cpp').write_text('int f() { return 7; }')
+        (self.before / 'compile_commands.json').write_text(json.dumps([
+            {'directory': str(self.before), 'file': 'case.cpp',
+             'arguments': ['clang++', '-DVALUE=7', '-c', 'case.cpp']}
+        ]))
+        result = self.run_rv()
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_git_tree_input(self):
+        # Use a private throwaway repository so the test never depends on the caller's cwd.
+        repo = self.root / 'gitrepo'
+        repo.mkdir()
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        subprocess.run(['git', 'init', '-q'], cwd=repo, check=True, env=env)
+        source = b'int f() { return 7; }\n'
+        blob = subprocess.run(['git', 'hash-object', '-w', '--stdin'], input=source, cwd=repo,
+                              capture_output=True, check=True, env=env).stdout.decode().strip()
+        tree = subprocess.run(['git', 'mktree'], input=f'100644 blob {blob}\tcase.cpp\n', cwd=repo,
+                              text=True, capture_output=True, check=True, env=env).stdout.strip()
+        (self.after / 'case.cpp').write_bytes(source)
+        result = subprocess.run([str(RV), '--before', tree, '--after', str(self.after), '--json'],
+                                cwd=repo, env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(json.loads(result.stdout)['summary'], self.summary(identical=1))
+
+
+if __name__ == '__main__':
+    unittest.main()
