@@ -24,6 +24,7 @@ struct Result {
   bool changed = false;
   int skipped = 0;
   int hiddenSystem = 0;
+  std::vector<std::string> skippedFiles;
 };
 Options parseArgs(int argc, char **argv);
 std::string usage();
@@ -36,8 +37,12 @@ std::vector<std::string> flags(const Entry *entry, const fs::path &file,
 Functions functions(const std::string &ir);
 std::map<std::string, fs::path> definingFiles(const std::string &ir);
 Functions compileTree(const fs::path &root, const Options &options,
-                      const std::string &side, int &skipped, int &hiddenSystem);
+                      const std::string &side, int &skipped, int &hiddenSystem,
+                      std::map<std::string, std::string> &files,
+                      std::vector<std::string> &skippedFiles);
 Result compare(const Functions &before, const Functions &after,
                const std::string &ignore);
 void output(const Result &result, const Functions &before,
-            const Functions &after, bool json, bool showDiff);
+            const Functions &after, const std::map<std::string, std::string> &beforeFiles,
+            const std::map<std::string, std::string> &afterFiles,
+            const Options &options);

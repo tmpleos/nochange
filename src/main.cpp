@@ -40,6 +40,7 @@ int main(int argc, char **argv) {
       cout << usage() << '\n';
       return 0;
     }
+    string beforeLabel = options.before, afterLabel = options.after;
     optional<Temp> beforeTemp, afterTemp;
     if (!fs::is_directory(options.before)) {
       beforeTemp.emplace(options.before);
@@ -51,12 +52,17 @@ int main(int argc, char **argv) {
     }
     int beforeSkipped = 0, afterSkipped = 0;
     int beforeHidden = 0, afterHidden = 0;
-    Functions before = compileTree(options.before, options, "before", beforeSkipped, beforeHidden);
-    Functions after = compileTree(options.after, options, "after", afterSkipped, afterHidden);
+    map<string, string> beforeFiles, afterFiles;
+    vector<string> skippedFiles;
+    Functions before = compileTree(options.before, options, "before", beforeSkipped, beforeHidden, beforeFiles, skippedFiles);
+    Functions after = compileTree(options.after, options, "after", afterSkipped, afterHidden, afterFiles, skippedFiles);
     Result result = compare(before, after, options.ignore);
     result.skipped = beforeSkipped + afterSkipped;
     result.hiddenSystem = beforeHidden + afterHidden;
-    output(result, before, after, options.json, options.showDiff);
+    result.skippedFiles = std::move(skippedFiles);
+    options.before = beforeLabel;
+    options.after = afterLabel;
+    output(result, before, after, beforeFiles, afterFiles, options);
     return result.changed ? 1 : 0;
   } catch (const exception &error) {
     cerr << "nochange: " << error.what() << '\n';

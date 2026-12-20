@@ -51,7 +51,10 @@ class VerifierTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)['summary'], self.summary(identical=1, skipped=2))
         self.assertIn('warning: skipped before/broken.c', result.stderr)
         self.assertIn('warning: skipped after/broken.c', result.stderr)
-        self.assertIn('WARNING: 2 files failed', self.run_rv('--keep-going').stdout)
+        human = self.run_rv('--keep-going').stdout
+        self.assertIn('skipped: before/broken.c (compilation failed)', human)
+        self.assertIn('skipped: after/broken.c (compilation failed)', human)
+        self.assertIn('2 skipped files', human)
         (self.after / 'case.cpp').write_text('int f() { return 2; }')
         changed = self.run_rv('--keep-going', '--json')
         self.assertEqual(changed.returncode, 1, changed.stderr)
@@ -99,6 +102,55 @@ class VerifierTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('--- before/', result.stdout)
         self.assertIn('+++ after/', result.stdout)
+        human = self.run_rv()
+        self.assertIn('changed (1):', human.stdout)
+        self.assertIn('— case.cpp (instructions 2 -> 2)', human.stdout)
+        self.assertIn('-%1 = add nsw i32 %0, 1', human.stdout)
+        self.assertIn('+%1 = add nsw i32 %0, 2', human.stdout)
+        self.assertNotIn('--- before/', human.stdout)
+        self.assertIn('identical after compilation: 0', human.stdout)
+        self.assertIn('Summary: 1 functions;', human.stdout)
+        self.assertIn(str(self.before), human.stdout)
+        self.assertIn('(-O2)', human.stdout)
+
+    def test_json_file_and_instruction_counts(self):
+        _, payload = self.case('int f() { return 1; }', 'int f() { return 2; }',
+                               1, self.summary(changed=1))
+        fn = payload['functions'][0]
+        self.assertEqual(fn['file'], 'case.cpp')
+        self.assertGreater(fn['instructions_before'], 0)
+        self.assertGreater(fn['instructions_after'], 0)
+        self.assertIn('name', fn)
+        self.assertIn('status', fn)
+
+    def test_no_ansi_when_piped_or_no_color(self):
+        (self.before / 'case.cpp').write_text('int f() { return 1; }')
+        (self.after / 'case.cpp').write_text('int f() { return 2; }')
+        self.assertNotIn('\x1b[', self.run_rv().stdout)
+        env = dict(os.environ, NO_COLOR='1')
+        self.assertNotIn('\x1b[', self.run_rv(env=env).stdout)
+        master, slave = os.openpty()
+        try:
+            process = subprocess.Popen([str(RV), '--before', str(self.before), '--after', str(self.after)],
+                                       cwd=WORK, env=env, stdout=slave, stderr=subprocess.PIPE)
+            os.close(slave)
+            slave = None
+            chunks = []
+            while True:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            process.wait()
+            self.assertEqual(process.returncode, 1)
+            self.assertNotIn(b'\x1b[', b''.join(chunks))
+        finally:
+            os.close(master)
+            if slave is not None:
+                os.close(slave)
 
     def test_operand_swap(self):
         self.case('int f(int a, int b) { return a-b; }',
@@ -110,6 +162,9 @@ class VerifierTests(unittest.TestCase):
                                'int new_fn() { return 1; }',
                                1, self.summary(added=1, removed=1))
         self.assertEqual({f['status'] for f in payload['functions']}, {'added', 'removed'})
+        self.assertEqual({f['file'] for f in payload['functions']}, {'case.cpp'})
+        self.assertEqual([f['instructions_before'] for f in payload['functions'] if f['status'] == 'added'], [0])
+        self.assertEqual([f['instructions_after'] for f in payload['functions'] if f['status'] == 'removed'], [0])
 
     def test_ignore(self):
         self.case('int f() { return 1; }', 'int f() { return 2; }',
@@ -175,6 +230,7 @@ class VerifierTests(unittest.TestCase):
         own = [f for f in filtered['functions'] if 'own' in f['name']]
         self.assertEqual(len(own), 1)
         self.assertEqual(own[0]['status'], 'changed')
+        self.assertEqual(own[0]['file'], 'own.h')
         self.assertIn('system-header functions hidden', self.run_rv('--opt-level', '0').stdout)
 
     def test_git_tree_input(self):

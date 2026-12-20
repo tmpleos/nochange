@@ -133,7 +133,8 @@ struct Compiled {
   string error;
 };
 Functions compileTree(const fs::path &root, const Options &options,
-                      const string &side, int &skipped, int &hiddenSystem) {
+                      const string &side, int &skipped, int &hiddenSystem,
+                      map<string, string> &functionFiles, vector<string> &skippedFiles) {
   Functions all;
   auto db = database(root);
   auto files = sources(root, options);
@@ -187,6 +188,7 @@ Functions compileTree(const fs::path &root, const Options &options,
       if (!options.keepGoing)
         throw runtime_error(result.error);
       ++skipped;
+      skippedFiles.push_back(side + "/" + fs::relative(f, root).generic_string());
       cerr << "nochange: warning: skipped " << side << "/"
            << fs::relative(f, root).generic_string()
            << " (compilation failed): " << result.error << '\n';
@@ -214,6 +216,17 @@ Functions compileTree(const fs::path &root, const Options &options,
       if (all.count(key))
         key = n + " [" + fs::relative(f, root).string() + "]";
       all[key] = ir;
+      fs::path location = f;
+      auto definition = result.definitions.find(n);
+      if (definition != result.definitions.end() && !definition->second.empty()) {
+        location = definition->second;
+        if (location.is_relative())
+          location = f.parent_path() / location;
+      }
+      location = fs::weakly_canonical(location);
+      functionFiles[key] = under(location, project)
+                               ? location.lexically_relative(project).generic_string()
+                               : fs::relative(f, root).generic_string();
     }
   }
   return all;

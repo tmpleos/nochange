@@ -22,8 +22,22 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 
 build/nochange --before examples/before --after examples/after
-# 4 functions: 3 identical after compilation, 1 changed, 0 added, 0 removed, 0 skipped files
-# changed: count_over
+# Comparing examples/before -> examples/after (-O2)
+#
+# changed (1):
+#   count_over — stats.c (instructions 51 -> 51)
+#   ...
+#   -%19 = icmp sgt <4 x i32> %17, %10
+#   +%19 = icmp sge <4 x i32> %17, %10
+#   ...
+#
+# added (0):
+#
+# removed (0):
+#
+# identical after compilation: 3
+# system-header functions hidden: 0
+# Summary: 4 functions; 1 changed, 0 added, 0 removed, 3 identical; 0 skipped files; 0 hidden system-header functions
 ```
 
 Compare two git revisions from inside a repository:
@@ -46,7 +60,7 @@ nochange --before <dir|git-rev> --after <dir|git-rev>
 
 - Directories are scanned for `.c`, `.cc`, `.cpp` and `.cxx` files. A `compile_commands.json` in either root supplies that tree's flags, and extra flags after `--` apply to both trees.
 - A git revision (commit or tree) is archived into a temporary directory and removed afterward. Run `nochange` from inside the repository.
-- `--diff` prints the normalized IR diff for each changed function. `--json` prints a machine-readable summary.
+- Human output shows changed IR lines with brief context, source files, and instruction counts. `--diff` prints the full normalized IR diff for each changed function. `--json` prints a machine-readable summary with per-function file and instruction counts.
 - `--jobs N` compiles up to N files at once (default: hardware concurrency; minimum 1). Output order and results are stable across job counts.
 - System-header function definitions are hidden by default; `--include-system` shows them. Human and JSON summaries count hidden definitions across both trees. Functions defined in project headers remain visible.
 - `--include` and `--exclude` are repeatable globs relative to each tree root (`*` and `?` stay within a directory, `**` crosses directories). Includes form a union and excludes win. There is no automatic vendor exclusion.
