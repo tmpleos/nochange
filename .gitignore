@@ -4,3 +4,4 @@ build/
 /.codex-run.log
 .nochange-*/
 /.nochange-*/
+.claude/
