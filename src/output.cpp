@@ -66,9 +66,51 @@ static int instructions(const string &ir) {
   int count = 0;
   static const regex label(R"(^[-%A-Za-z$._0-9]+:)");
   for (const auto &line : lines(ir))
-    if (!line.empty() && line != "}" && !regex_search(line, label) && line.rfind("define ", 0) != 0)
+    if (!line.empty() && line != "}" && line[0] != '@' && !regex_search(line, label) && line.rfind("define ", 0) != 0)
       ++count;
   return count;
+}
+// A short hint at what kind of difference this is, to help triage.
+static string reason(const string &before, const string &after) {
+  auto part = [](const string &ir, bool data) {
+    vector<string> v;
+    for (const auto &line : lines(ir))
+      if (!line.empty() && (line[0] == '@') == data) v.push_back(line);
+    return v;
+  };
+  auto a = part(before, false), b = part(after, false);
+  if (a == b) return "data differs";
+  // Literals are written inline as {definition}.
+  auto stripData = [](vector<string> v) {
+    for (auto &line : v) {
+      size_t from = line.find("{private "), to = line.rfind('}');
+      if (from == string::npos) from = line.find("{internal ");
+      if (from != string::npos && to != string::npos && to > from) line.erase(from, to - from + 1);
+    }
+    return v;
+  };
+  if (stripData(a) == stripData(b)) return "data differs";
+  auto calls = [](const vector<string> &v) {
+    static const regex call(R"re(\b(call|invoke)\b[^@%]*([@%]("[^"]+"|[-A-Za-z$._0-9]+))\()re");
+    vector<string> names;
+    smatch m;
+    for (const auto &line : v)
+      if (regex_search(line, m, call) && m[2].str().rfind("@llvm.", 0) != 0)
+        names.push_back(m[2].str()[0] == '@' ? m[2].str() : "indirect");
+    sort(names.begin(), names.end());
+    return names;
+  };
+  if (calls(a) != calls(b)) return "calls differ";
+  auto sorted = [](vector<string> v) { sort(v.begin(), v.end()); return v; };
+  if (sorted(a) == sorted(b)) return "same lines in a different order";
+  auto blank = [](vector<string> v) {
+    // Numbers after a space or bracket are literals; %N and i32 are not.
+    static const regex number(R"(([ (\[<])-?[0-9]+(\.[0-9]+(e[+-]?[0-9]+)?)?\b)");
+    for (auto &line : v) line = regex_replace(line, number, "$1N");
+    return v;
+  };
+  if (blank(a) == blank(b)) return "only constants differ";
+  return "instructions differ";
 }
 static void fullDiff(const string &name, const string &before, const string &after) {
   cout << "--- before/" << name << "\n+++ after/" << name << "\n";
@@ -131,6 +173,7 @@ void output(const Result &result, const Functions &before, const Functions &afte
       first = false;
       cout << "{\"ruleId\":\"" << state << "\",\"level\":\"warning\",\"message\":{\"text\":\""
            << jsonEscape(display(name)) << ": compiled code " << state
+           << (state == "changed" ? " (" + reason(before.at(name), after.at(name)) + ")" : "")
            << "\"},\"locations\":[{\"physicalLocation\":{\"artifactLocation\":{\"uri\":\""
            << uri(file(name)) << "\"}";
       if (location(name).line > 0)
@@ -153,12 +196,13 @@ void output(const Result &result, const Functions &before, const Functions &afte
     if (!result.skippedFiles.empty()) cout << '\n';
     if (options.summaryOnly) return;
     if (result.changed) {
-      cout << "\n| Status | Function | File | Instructions |\n|---|---|---|---|\n";
+      cout << "\n| Status | Function | File | Instructions | Why |\n|---|---|---|---|---|\n";
       for (const char *section : {"changed", "added", "removed"})
         for (const auto &[name, state] : status) if (state == section)
           cout << "| " << state << " | " << markdownCode(display(name)) << " | " << markdownCode(file(name))
                << " | " << (before.count(name) ? instructions(before.at(name)) : 0) << " → "
-               << (after.count(name) ? instructions(after.at(name)) : 0) << " |\n";
+               << (after.count(name) ? instructions(after.at(name)) : 0) << " | "
+               << (state == "changed" ? reason(before.at(name), after.at(name)) : "") << " |\n";
     }
     if (options.showDiff)
       for (const auto &[name, state] : status) if (state == "changed") {
@@ -186,7 +230,9 @@ void output(const Result &result, const Functions &before, const Functions &afte
       cout << "{\"name\":\"" << jsonEscape(name) << "\",\"status\":\"" << state
            << "\",\"file\":\"" << jsonEscape(file(name)) << "\",\"instructions_before\":"
            << (before.count(name) ? instructions(before.at(name)) : 0)
-           << ",\"instructions_after\":" << (after.count(name) ? instructions(after.at(name)) : 0) << '}';
+           << ",\"instructions_after\":" << (after.count(name) ? instructions(after.at(name)) : 0);
+      if (state == "changed") cout << ",\"reason\":\"" << reason(before.at(name), after.at(name)) << '"';
+      cout << '}';
     }
     cout << "]}" << endl; return;
   }
@@ -202,7 +248,8 @@ void output(const Result &result, const Functions &before, const Functions &afte
     for (const auto &[name, state] : status) if (state == section) {
       cout << "  " << display(name) << " — " << file(name) << " (instructions "
            << (before.count(name) ? instructions(before.at(name)) : 0) << " -> "
-           << (after.count(name) ? instructions(after.at(name)) : 0) << ")\n";
+           << (after.count(name) ? instructions(after.at(name)) : 0) << ")"
+           << (state == "changed" ? ": " + reason(before.at(name), after.at(name)) : "") << "\n";
       if (state == "changed") {
         if (options.showDiff) fullDiff(display(name), before.at(name), after.at(name));
         else shortDiff(before.at(name), after.at(name), color);

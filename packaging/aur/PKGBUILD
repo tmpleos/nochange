@@ -1,0 +1,33 @@
+pkgname=nochange-git
+pkgver=r1
+pkgrel=1
+pkgdesc="Check whether a C or C++ refactor changed the compiled code"
+arch=('x86_64' 'aarch64')
+url="https://github.com/tmpleos/nochange"
+license=('Apache-2.0')
+depends=('clang' 'git' 'tar' 'gcc-libs' 'glibc')
+makedepends=('cmake')
+checkdepends=('python')
+provides=('nochange')
+conflicts=('nochange')
+source=("nochange::git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd nochange
+  printf 'r%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+  cmake -S nochange -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build
+}
+
+check() {
+  ctest --test-dir build --output-on-failure
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  install -Dm644 nochange/NOTICE "$pkgdir/usr/share/licenses/$pkgname/NOTICE"
+}

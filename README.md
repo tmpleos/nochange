@@ -2,7 +2,7 @@
 
 **Did that refactor actually change anything?**
 
-`nochange` compiles the code before and after a change, normalizes the optimized LLVM IR of every function, and tells you which functions are identical after compilation and which really differ. Renames, reformatting, comment edits and helpers that get inlined drop out. A quietly changed `>` does not.
+`nochange` compiles the code before and after a change, normalizes the optimized LLVM IR of every function, and tells you which functions are identical after compilation and which really differ. String literals, constant tables and global initial values are compared too. Renames, reformatting, comment edits and helpers that get inlined drop out. A quietly changed `>` does not.
 
 ![nochange catching a one-character change hidden in a refactor](docs/demo.gif)
 
@@ -25,7 +25,7 @@ build/nochange --before examples/before --after examples/after
 # Comparing examples/before -> examples/after (-O2)
 #
 # changed (1):
-#   count_over — stats.c (instructions 51 -> 51)
+#   count_over — stats.c (instructions 44 -> 44): instructions differ
 #   ...
 #   -%19 = icmp sgt <4 x i32> %17, %10
 #   +%19 = icmp sge <4 x i32> %17, %10
@@ -38,6 +38,12 @@ build/nochange --before examples/before --after examples/after
 # identical after compilation: 3
 # system-header functions hidden: 0
 # Summary: 4 functions; 1 changed, 0 added, 0 removed, 3 identical; 0 skipped files; 0 hidden system-header functions
+```
+
+On Arch Linux, [`packaging/aur/PKGBUILD`](packaging/aur/PKGBUILD) builds and installs the latest `master`:
+
+```sh
+cd packaging/aur && makepkg -si
 ```
 
 Compare two git revisions from inside a repository:
@@ -57,6 +63,16 @@ cp examples/pre-push .git/hooks/pre-push && chmod +x .git/hooks/pre-push
 ```
 
 Add `-- <compile flags>` to the command in the hook if your project needs them.
+
+### GitHub code scanning
+
+[`examples/upload-sarif.sh`](examples/upload-sarif.sh) compares two revisions and uploads the SARIF result with `gh`, with no workflow needed:
+
+```sh
+examples/upload-sarif.sh origin/main HEAD -- -Iinclude
+```
+
+Push the head commit first. Private repositories need GitHub code scanning enabled.
 
 ### Use with AI coding agents
 
@@ -91,6 +107,8 @@ nochange --before <dir|git-rev> --after <dir|git-rev>
 - Directories are scanned for `.c`, `.cc`, `.cpp` and `.cxx` files. A `compile_commands.json` in either root supplies that tree's flags, and extra flags after `--` apply to both trees.
 - A git revision (commit or tree) is archived into a temporary directory and removed afterward. Run `nochange` from inside the repository.
 - Human output shows changed IR lines with brief context, source files, and instruction counts. `--diff` prints the full normalized IR diff for each changed function. `--json` prints a machine-readable summary with per-function file and instruction counts.
+- Each changed function carries a short hint: `data differs`, `calls differ`, `same lines in a different order`, `only constants differ` or `instructions differ`. It is a triage aid, not an analysis. JSON has it as `reason`.
+- Exported variables and constructor lists are listed next to functions.
 - `--summary-only` prints just the counts and any skipped files.
 - `--markdown` prints a table for pull request comments (add `--diff` for IR diffs). `--sarif` prints SARIF 2.1.0 with one file-level result per changed, added or removed function.
 - C++ names are demangled in human, Markdown and SARIF output. JSON names and `--ignore` use the compiler symbol. A name defined in several files is shown as `name [file]`.
@@ -107,7 +125,7 @@ Library files only, compiled at `-O2`, comparing consecutive release tags:
 
 | Release pair | Functions | Identical after compile | Changed | Added |
 |---|---|---|---|---|
-| 1.7.15 to 1.7.16 | 116 | 109 | 7 | 0 |
+| 1.7.15 to 1.7.16 | 116 | 110 | 6 | 0 |
 | 1.7.16 to 1.7.17 | 116 | 113 | 3 | 0 |
 | 1.7.17 to 1.7.18 | 116 | 111 | 5 | 0 |
 | 1.7.18 to 1.7.19 | 117 | 102 | 14 | 1 |
@@ -115,5 +133,7 @@ Library files only, compiled at `-O2`, comparing consecutive release tags:
 These are feature and bug-fix releases, not pure refactors, so this shows the tool working on real code rather than proving any release safe. On a whole repository, use `--include` or `--exclude` to skip vendored test code, or `--keep-going` to skip files that do not compile (the summary then reports them as skipped).
 
 ## Limitations
+
+Headers are checked only through the source files that use them. An inline function, template or macro that nothing uses is not compared; `nochange` warns when headers differ, and exits 2 if there is nothing to compare at all.
 
 IR equality is sufficient, not necessary, for equivalent behavior. Different IR can still behave identically; the tool reports it as changed. Results are specific to the Clang version, optimization level, target, and compile flags. It compares emitted function definitions, not whole program behavior or linked libraries. It strips debug metadata and compiler-inferred return ranges; source-level contracts represented only in those annotations are outside the comparison. Functions optimized away by Clang do not appear in results. System-header detection uses Clang source locations and its system include paths; functions without a usable definition location remain visible. Cross-translation-unit optimization and conditional build selection are not modeled.

@@ -1,5 +1,6 @@
 #include "nochange.h"
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <optional>
 #include <set>
@@ -36,6 +37,27 @@ static void nameFunctions(Functions &before, Functions &after,
   rename(after);
   rename(beforeFiles);
   rename(afterFiles);
+}
+
+// Headers are only compiled through the sources that use them.
+static map<string, string> headers(const fs::path &root) {
+  map<string, string> out;
+  for (auto it = fs::recursive_directory_iterator(
+           root, fs::directory_options::skip_permission_denied);
+       it != fs::recursive_directory_iterator(); ++it) {
+    const string name = it->path().filename().string();
+    if (it->is_directory() && (name == ".git" || name.rfind(".nochange-", 0) == 0)) {
+      it.disable_recursion_pending();
+      continue;
+    }
+    const auto ext = it->path().extension();
+    if (it->is_regular_file() && (ext == ".h" || ext == ".hh" || ext == ".hpp" || ext == ".hxx")) {
+      ifstream in(it->path(), ios::binary);
+      out[fs::relative(it->path(), root).generic_string()] =
+          string(istreambuf_iterator<char>(in), {});
+    }
+  }
+  return out;
 }
 
 struct Temp {
@@ -95,6 +117,12 @@ int main(int argc, char **argv) {
     vector<string> skippedFiles;
     Functions before = compileTree(options.before, options, "before", beforeSkipped, beforeHidden, beforeFiles, skippedFiles);
     Functions after = compileTree(options.after, options, "after", afterSkipped, afterHidden, afterFiles, skippedFiles);
+    const bool headersChanged = headers(options.before) != headers(options.after);
+    if (before.empty() && after.empty() && !beforeSkipped && !afterSkipped)
+      throw runtime_error("nothing to compare: no compiled functions or data found");
+    if (headersChanged)
+      cerr << "nochange: warning: headers differ. Inline functions, templates and "
+              "macros that no compiled source uses are not checked.\n";
     nameFunctions(before, after, beforeFiles, afterFiles);
     Result result = compare(before, after, options.ignore);
     result.skipped = beforeSkipped + afterSkipped;

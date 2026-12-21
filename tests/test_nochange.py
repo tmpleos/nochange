@@ -310,6 +310,47 @@ class VerifierTests(unittest.TestCase):
                 f'#include <string>\nint f(const std::string &s) {{ return s.size() + {value}; }}')
         self.assertIn('f(std::string const&)', self.run_rv().stdout)
 
+    def test_special_characters_in_file_names(self):
+        name = 'sp \u00fc"q\\b.c'
+        (self.before / name).write_text('int f(void) { return 1; }')
+        (self.after / name).write_text('int f(void) { return 2; }')
+        payload = json.loads(self.run_rv('--json').stdout)
+        self.assertEqual(payload['functions'][0]['file'], name)
+        sarif = json.loads(self.run_rv('--sarif').stdout)
+        location = sarif['runs'][0]['results'][0]['locations'][0]['physicalLocation']
+        self.assertEqual(location['artifactLocation']['uri'], 'sp%20%C3%BC%22q%5Cb.c')
+
+    def test_changed_data_is_not_identical(self):
+        cases = [
+            ('#include <stdio.h>\nvoid f(void){puts("abc");}', 'abc', 'abd'),
+            ('static const int t[3]={1,2,3}; int f(int i){return t[i];}', '2,3', '2,4'),
+            ('int g = 1;', '= 1', '= 2'),
+            ('__attribute__((constructor)) static void c(void){} void f(void){}',
+             '__attribute__((constructor)) ', ''),
+        ]
+        for code, old, new in cases:
+            with self.subTest(code=code):
+                (self.before / 'case.c').write_text(code)
+                (self.after / 'case.c').write_text(code.replace(old, new))
+                result = self.run_rv('--json')
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+    def test_unused_header_code_warns(self):
+        for root, value in ((self.before, 1), (self.after, 2)):
+            (root / 'x.h').write_text(f'static inline int u(void){{return {value};}}')
+        empty = self.run_rv()
+        self.assertEqual(empty.returncode, 2, empty.stdout)
+        for root in (self.before, self.after):
+            (root / 'case.c').write_text('#include "x.h"\nint f(void){return 0;}')
+        warned = self.run_rv()
+        self.assertEqual(warned.returncode, 0, warned.stderr)
+        self.assertIn('headers differ', warned.stderr)
+
+    def test_reason(self):
+        _, payload = self.case('int f(int x){return x+1;}', 'int f(int x){return x+2;}',
+                               1, self.summary(changed=1))
+        self.assertEqual(payload['functions'][0]['reason'], 'only constants differ')
+
     def test_revision_uses_work_tree_compile_database(self):
         repo = self.root / 'repo'
         for name in ('src', 'include', 'system', 'build'):

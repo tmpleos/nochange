@@ -1,5 +1,7 @@
 #include "nochange.h"
+#include <functional>
 #include <regex>
+#include <set>
 #include <sstream>
 using namespace std;
 std::string trim(std::string value) {
@@ -78,12 +80,47 @@ static string normalize(const string &raw) {
     out += l + "\n";
   return out;
 }
+// Function bodies only name the data they use, so a changed string, table or
+// initial value would go unnoticed unless the definitions are compared too.
+static string withData(const string &text, const map<string, string> &globals,
+                       string &appended, set<string> &seen) {
+  static const regex token(R"re(c"[^"]*"|@("[^"]+"|[-A-Za-z$._0-9]+))re");
+  // String literals, lookup tables and the like: the compiler picks their
+  // names, so only the contents matter.
+  static const regex unnamed("^(private|internal) unnamed_addr constant .*");
+  string out;
+  size_t pos = 0;
+  for (sregex_iterator i(text.begin(), text.end(), token), e; i != e; ++i) {
+    const smatch &m = *i;
+    if (!m[1].matched)
+      continue;
+    const string name = m[1];
+    auto it = globals.find(name);
+    if (it == globals.end())
+      continue;
+    out += text.substr(pos, m.position() - pos);
+    pos = m.position() + m.length();
+    if (regex_match(it->second, unnamed)) {
+      out += "{" + withData(it->second, globals, appended, seen) + "}";
+    } else {
+      out += m.str();
+      if (seen.insert(name).second) {
+        string value = withData(it->second, globals, appended, seen);
+        appended += "@" + name + " = " + value + "\n";
+      }
+    }
+  }
+  return out + text.substr(pos);
+}
+
 map<string, string> functions(const string &ir) {
-  map<string, string> out;
+  map<string, string> out, globals;
   istringstream in(ir);
   string line, body, name;
   bool inside = false;
-  regex start("^define .*@((?:\\\"[^\\\"]+\\\"|[-A-Za-z$._0-9]+))\\(");
+  static const regex start("^define .*@((?:\"[^\"]+\"|[-A-Za-z$._0-9]+))\\(");
+  static const regex global("^@(\"[^\"]+\"|[-A-Za-z$._0-9]+) = (.*)$");
+  static const regex metadata(", ![A-Za-z][A-Za-z0-9_.]* ![0-9]+");
   smatch m;
   while (getline(in, line)) {
     if (!inside) {
@@ -91,6 +128,8 @@ map<string, string> functions(const string &ir) {
         name = m[1];
         body = line + "\n";
         inside = true;
+      } else if (regex_match(line, m, global)) {
+        globals[m[1]] = regex_replace(string(m[2]), metadata, "");
       }
     } else {
       body += line + "\n";
@@ -99,6 +138,35 @@ map<string, string> functions(const string &ir) {
         inside = false;
       }
     }
+  }
+  for (auto &[_, text] : out) {
+    string appended;
+    set<string> seen;
+    text = withData(text, globals, appended, seen) + appended;
+  }
+  // Exported data, and the constructor lists, matter even if nothing here uses them.
+  static const regex local("^(private|internal|external|extern_weak|linkonce|linkonce_odr|available_externally) .*");
+  for (const auto &[global_name, value] : globals) {
+    if (regex_match(value, local))
+      continue;
+    string appended;
+    set<string> seen{global_name};
+    string text = "@" + global_name + " = " + withData(value, globals, appended, seen) + "\n";
+    out[global_name] = text + appended;
+  }
+  return out;
+}
+
+// LLVM IR writes a backslash as \\ and other special bytes as \XX (hex).
+static string unescape(const string &s) {
+  string out;
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] != '\\') out += s[i];
+    else if (i + 1 < s.size() && s[i + 1] == '\\') out += s[i++];
+    else if (i + 2 < s.size() && isxdigit((unsigned char)s[i + 1]) && isxdigit((unsigned char)s[i + 2])) {
+      out += static_cast<char>(stoi(s.substr(i + 1, 2), nullptr, 16));
+      i += 2;
+    } else out += s[i];
   }
   return out;
 }
@@ -115,7 +183,7 @@ map<string, pair<fs::path, int>> definingFiles(const string &ir) {
   smatch m;
   while (getline(in, line)) {
     if (regex_search(line, m, fileRe))
-      diFiles[m[1]] = fs::path(string(m[3])) / string(m[2]);
+      diFiles[m[1]] = fs::path(unescape(m[3])) / unescape(m[2]);
     else if (regex_search(line, m, scopeRe))
       scopes[m[1]] = {m[2], stoi(m[3])};
     else if (regex_search(line, m, defineRe))
