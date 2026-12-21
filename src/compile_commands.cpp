@@ -177,6 +177,17 @@ vector<string> flags(const Entry *e, const fs::path &file,
           "-I" + (p.is_relative() ? (e->directory / p).string() : p.string()));
       continue;
     }
+    if ((x == "-isystem" || x == "-iquote" || x == "-idirafter" ||
+         x == "-include" || x == "-D" || x == "-U" || x == "-isysroot" ||
+         x == "-target" || x == "-x") && i + 1 < a.size()) {
+      string value = a[++i];
+      if (x[1] == 'i' && fs::path(value).is_relative() &&
+          fs::exists(e->directory / value))
+        value = (e->directory / value).string();
+      out.push_back(x);
+      out.push_back(value);
+      continue;
+    }
     if (x.rfind("-", 0) == 0)
       out.push_back(x);
   }

@@ -298,10 +298,46 @@ class VerifierTests(unittest.TestCase):
         self.assertEqual([r['ruleId'] for r in run['results']], ['changed'])
         location = run['results'][0]['locations'][0]['physicalLocation']
         self.assertEqual(location['artifactLocation']['uri'], 'case.cpp')
+        self.assertEqual(location['region']['startLine'], 1)
 
     def test_conflicting_formats(self):
         for args in (('--json', '--sarif'), ('--diff', '--summary-only'), ('--sarif', '--summary-only')):
             self.assertEqual(self.run_rv(*args).returncode, 2)
+
+    def test_short_string_names(self):
+        for root, value in ((self.before, 1), (self.after, 2)):
+            (root / 'case.cpp').write_text(
+                f'#include <string>\nint f(const std::string &s) {{ return s.size() + {value}; }}')
+        self.assertIn('f(std::string const&)', self.run_rv().stdout)
+
+    def test_revision_uses_work_tree_compile_database(self):
+        repo = self.root / 'repo'
+        for name in ('src', 'include', 'system', 'build'):
+            (repo / name).mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull,
+                   GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@t',
+                   GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@t')
+        repo = repo.resolve()
+        (repo / 'include' / 'v.h').write_text('#define V 1')
+        (repo / 'system' / 's.h').write_text('#define S 1')
+        (repo / 'src' / 'a.c').write_text('#include <v.h>\n#include <s.h>\nint f(void) { return V + S + K; }')
+        (repo / '.gitignore').write_text('build/\n')
+        for command in (['init', '-q'], ['add', '.'], ['commit', '-qm', '1']):
+            subprocess.run(['git', *command], cwd=repo, check=True, env=env)
+        (repo / 'build' / 'compile_commands.json').write_text(json.dumps([
+            {'directory': str(repo / 'build'), 'file': str(repo / 'src' / 'a.c'),
+             'arguments': ['clang', f'-I{repo}/include', '-isystem', f'{repo}/system', '-DK=1',
+                           '-c', str(repo / 'src' / 'a.c')]}]))
+
+        def compare():
+            return subprocess.run([str(RV), '--before', 'HEAD', '--after', '.'],
+                                  cwd=repo, env=env, text=True, capture_output=True)
+
+        same = compare()
+        self.assertEqual(same.returncode, 0, same.stderr)
+        (repo / 'include' / 'v.h').write_text('#define V 2')
+        changed = compare()
+        self.assertEqual(changed.returncode, 1, changed.stderr + changed.stdout)
 
 
 if __name__ == '__main__':

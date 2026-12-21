@@ -94,6 +94,7 @@ nochange --before <dir|git-rev> --after <dir|git-rev>
 - `--summary-only` prints just the counts and any skipped files.
 - `--markdown` prints a table for pull request comments (add `--diff` for IR diffs). `--sarif` prints SARIF 2.1.0 with one file-level result per changed, added or removed function.
 - C++ names are demangled in human, Markdown and SARIF output. JSON names and `--ignore` use the compiler symbol. A name defined in several files is shown as `name [file]`.
+- When either side is a git revision, a tree without its own `compile_commands.json` uses the one in the work tree root or its `build/` directory. Source and include paths are redirected into that revision. Paths the revision does not contain, such as generated headers, still come from the work tree, and a file missing from the database gets no flags from it.
 - Compile flags apply from inside each tree, so a relative `-Iinclude` uses that revision's headers.
 - `--jobs N` compiles up to N files at once (default: hardware concurrency; minimum 1). Output order and results are stable across job counts.
 - System-header function definitions are hidden by default; `--include-system` shows them. Human and JSON summaries count hidden definitions across both trees. Functions defined in project headers remain visible.

@@ -36,6 +36,12 @@ static string display(const string &key) {
     name = plain;
     free(plain);
   }
+  // Spell out the standard string the way it is written in source.
+  static const regex inlineNamespace("std::__(cxx11|1)::"), abiTag("\\[abi:[^\\]]*\\]"),
+      stdString("std::basic_string<char, std::char_traits<char>, std::allocator<char> ?>");
+  name = regex_replace(name, inlineNamespace, "std::");
+  name = regex_replace(name, abiTag, "");
+  name = regex_replace(name, stdString, "std::string");
   return split == string::npos ? name : name + key.substr(split);
 }
 static string markdownCode(const string &s) {
@@ -101,14 +107,15 @@ static void shortDiff(const string &before, const string &after, bool color) {
   }
 }
 void output(const Result &result, const Functions &before, const Functions &after,
-            const map<string, string> &beforeFiles, const map<string, string> &afterFiles,
+            const map<string, Location> &beforeFiles, const map<string, Location> &afterFiles,
             const Options &options) {
   const auto &status = result.status;
   auto count = [&](const string &key) { auto it = result.counts.find(key); return it == result.counts.end() ? 0 : it->second; };
-  auto file = [&](const string &name) -> string {
+  auto location = [&](const string &name) -> Location {
     auto a = afterFiles.find(name), b = beforeFiles.find(name);
-    return a != afterFiles.end() ? a->second : b != beforeFiles.end() ? b->second : "";
+    return a != afterFiles.end() ? a->second : b != beforeFiles.end() ? b->second : Location{};
   };
+  auto file = [&](const string &name) { return location(name).file; };
   if (options.sarif) {
     cout << "{\"version\":\"2.1.0\",\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\","
          << "\"runs\":[{\"tool\":{\"driver\":{\"name\":\"nochange\",\"rules\":["
@@ -125,7 +132,10 @@ void output(const Result &result, const Functions &before, const Functions &afte
       cout << "{\"ruleId\":\"" << state << "\",\"level\":\"warning\",\"message\":{\"text\":\""
            << jsonEscape(display(name)) << ": compiled code " << state
            << "\"},\"locations\":[{\"physicalLocation\":{\"artifactLocation\":{\"uri\":\""
-           << uri(file(name)) << "\"}}}]}";
+           << uri(file(name)) << "\"}";
+      if (location(name).line > 0)
+        cout << ",\"region\":{\"startLine\":" << location(name).line << '}';
+      cout << "}}]}";
     }
     cout << "]}]}" << endl; return;
   }

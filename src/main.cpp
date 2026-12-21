@@ -10,8 +10,8 @@ using namespace std;
 // Trees are keyed by "name\x1fsource". Show the source only when a name is
 // defined by several files in either tree, so file order cannot mispair them.
 static void nameFunctions(Functions &before, Functions &after,
-                          map<string, string> &beforeFiles,
-                          map<string, string> &afterFiles) {
+                          map<string, Location> &beforeFiles,
+                          map<string, Location> &afterFiles) {
   set<string> repeated;
   for (const Functions *tree : {&before, &after}) {
     set<string> seen;
@@ -21,8 +21,8 @@ static void nameFunctions(Functions &before, Functions &after,
         repeated.insert(name);
     }
   }
-  auto rename = [&](map<string, string> &entries) {
-    map<string, string> renamed;
+  auto rename = [&](auto &entries) {
+    remove_reference_t<decltype(entries)> renamed;
     for (auto &[key, value] : entries) {
       size_t split = key.find('\x1f');
       string name = key.substr(0, split);
@@ -74,6 +74,13 @@ int main(int argc, char **argv) {
     }
     string beforeLabel = options.before, afterLabel = options.after;
     optional<Temp> beforeTemp, afterTemp;
+    if (!fs::is_directory(options.before) || !fs::is_directory(options.after)) {
+      try {
+        options.repo = trim(run("git rev-parse --show-toplevel"));
+      } catch (const exception &) {
+        // Not in a repository; resolving the revision below reports the error.
+      }
+    }
     if (!fs::is_directory(options.before)) {
       beforeTemp.emplace(options.before);
       options.before = beforeTemp->path.string();
@@ -84,7 +91,7 @@ int main(int argc, char **argv) {
     }
     int beforeSkipped = 0, afterSkipped = 0;
     int beforeHidden = 0, afterHidden = 0;
-    map<string, string> beforeFiles, afterFiles;
+    map<string, Location> beforeFiles, afterFiles;
     vector<string> skippedFiles;
     Functions before = compileTree(options.before, options, "before", beforeSkipped, beforeHidden, beforeFiles, skippedFiles);
     Functions after = compileTree(options.after, options, "after", afterSkipped, afterHidden, afterFiles, skippedFiles);

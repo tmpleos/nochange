@@ -127,20 +127,42 @@ static bool under(const fs::path &path, const fs::path &root) {
       return false;
   return true;
 }
+// Point a work tree path at the same path inside `tree`, if it exists there.
+// Anything else (such as generated headers in a build directory) is left as is.
+static string rebase(const string &value, const fs::path &repo,
+                     const fs::path &tree) {
+  const string from = repo.string();
+  size_t at = from.empty() ? string::npos : value.find(from);
+  if (at == string::npos)
+    return value;
+  string rest = value.substr(at + from.size());
+  if (!rest.empty() && rest[0] != '/')
+    return value;
+  fs::path moved = (tree.string() + rest);
+  moved = moved.lexically_normal();
+  return fs::exists(moved) ? value.substr(0, at) + moved.string() : value;
+}
 struct Compiled {
   Functions funcs;
-  map<string, fs::path> definitions;
+  map<string, pair<fs::path, int>> definitions;
   string error;
 };
 Functions compileTree(const fs::path &root, const Options &options,
                       const string &side, int &skipped, int &hiddenSystem,
-                      map<string, string> &functionFiles, vector<string> &skippedFiles) {
+                      map<string, Location> &functionFiles, vector<string> &skippedFiles) {
   Functions all;
   auto db = database(root);
+  if (db.empty() && !options.repo.empty())
+    db = database(options.repo);
+  if (db.empty() && !options.repo.empty())
+    db = database(options.repo / "build");
   const fs::path base = fs::absolute(root);
   auto files = sources(base, options);
   vector<Compiled> results(files.size());
   const fs::path project = fs::weakly_canonical(base);
+  auto moved = [&](const string &value) {
+    return rebase(value, options.repo, project);
+  };
   vector<fs::path> cppSystem, cSystem;
   if (!options.includeSystem && !files.empty()) {
     cppSystem = systemPaths("clang++");
@@ -153,24 +175,23 @@ Functions compileTree(const fs::path &root, const Options &options,
       const auto &f = files[i];
       const Entry *e = nullptr;
       for (const auto &x : db)
-        if (fs::weakly_canonical(x.file) == fs::weakly_canonical(f)) {
+        if (fs::weakly_canonical(moved(x.file.string())) == fs::weakly_canonical(f)) {
           e = &x;
           break;
         }
       string compiler = f.extension() == ".c" ? "clang" : "clang++";
-      string cmd = "cd " + quote((e ? e->directory : base).string()) + " && " +
+      string cmd = "cd " + quote((e ? moved(e->directory.string()) : base.string())) + " && " +
                    compiler + " -O" + to_string(options.opt) +
                    " -S -emit-llvm -o - ";
       for (const auto &x : flags(e, f, base))
-        cmd += quote(x) + " ";
+        cmd += quote(moved(x)) + " ";
       for (const auto &x : options.extra)
         cmd += quote(x) + " ";
       cmd += "-gline-tables-only " + quote(f.string());
       try {
         string ir = run(cmd);
         results[i].funcs = functions(ir);
-        if (!options.includeSystem)
-          results[i].definitions = definingFiles(ir);
+        results[i].definitions = definingFiles(ir);
       } catch (const exception &error) {
         results[i].error = error.what();
       }
@@ -199,8 +220,8 @@ Functions compileTree(const fs::path &root, const Options &options,
     for (auto &[n, ir] : result.funcs) {
       if (!options.includeSystem) {
         auto it = result.definitions.find(n);
-        if (it != result.definitions.end() && !it->second.empty()) {
-          fs::path definition = it->second;
+        if (it != result.definitions.end() && !it->second.first.empty()) {
+          fs::path definition = it->second.first;
           if (definition.is_relative())
             definition = f.parent_path() / definition;
           definition = fs::weakly_canonical(definition);
@@ -218,15 +239,18 @@ Functions compileTree(const fs::path &root, const Options &options,
       all[key] = ir;
       fs::path location = f;
       auto definition = result.definitions.find(n);
-      if (definition != result.definitions.end() && !definition->second.empty()) {
-        location = definition->second;
+      int line = 0;
+      if (definition != result.definitions.end() && !definition->second.first.empty()) {
+        location = definition->second.first;
+        line = definition->second.second;
         if (location.is_relative())
           location = f.parent_path() / location;
       }
       location = fs::weakly_canonical(location);
-      functionFiles[key] = under(location, project)
-                               ? location.lexically_relative(project).generic_string()
-                               : fs::relative(f, base).generic_string();
+      if (under(location, project))
+        functionFiles[key] = {location.lexically_relative(project).generic_string(), line};
+      else
+        functionFiles[key] = {fs::relative(f, base).generic_string(), 0};
     }
   }
   return all;
