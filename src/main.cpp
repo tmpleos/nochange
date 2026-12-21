@@ -2,9 +2,41 @@
 #include <cstdlib>
 #include <iostream>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <unistd.h>
 using namespace std;
+
+// Trees are keyed by "name\x1fsource". Show the source only when a name is
+// defined by several files in either tree, so file order cannot mispair them.
+static void nameFunctions(Functions &before, Functions &after,
+                          map<string, string> &beforeFiles,
+                          map<string, string> &afterFiles) {
+  set<string> repeated;
+  for (const Functions *tree : {&before, &after}) {
+    set<string> seen;
+    for (const auto &[key, _] : *tree) {
+      string name = key.substr(0, key.find('\x1f'));
+      if (!seen.insert(name).second)
+        repeated.insert(name);
+    }
+  }
+  auto rename = [&](map<string, string> &entries) {
+    map<string, string> renamed;
+    for (auto &[key, value] : entries) {
+      size_t split = key.find('\x1f');
+      string name = key.substr(0, split);
+      if (repeated.count(name))
+        name += " [" + key.substr(split + 1) + "]";
+      renamed[name] = std::move(value);
+    }
+    entries = std::move(renamed);
+  };
+  rename(before);
+  rename(after);
+  rename(beforeFiles);
+  rename(afterFiles);
+}
 
 struct Temp {
   fs::path path;
@@ -56,6 +88,7 @@ int main(int argc, char **argv) {
     vector<string> skippedFiles;
     Functions before = compileTree(options.before, options, "before", beforeSkipped, beforeHidden, beforeFiles, skippedFiles);
     Functions after = compileTree(options.after, options, "after", afterSkipped, afterHidden, afterFiles, skippedFiles);
+    nameFunctions(before, after, beforeFiles, afterFiles);
     Result result = compare(before, after, options.ignore);
     result.skipped = beforeSkipped + afterSkipped;
     result.hiddenSystem = beforeHidden + afterHidden;

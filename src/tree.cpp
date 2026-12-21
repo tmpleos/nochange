@@ -137,9 +137,10 @@ Functions compileTree(const fs::path &root, const Options &options,
                       map<string, string> &functionFiles, vector<string> &skippedFiles) {
   Functions all;
   auto db = database(root);
-  auto files = sources(root, options);
+  const fs::path base = fs::absolute(root);
+  auto files = sources(base, options);
   vector<Compiled> results(files.size());
-  const fs::path project = fs::weakly_canonical(root);
+  const fs::path project = fs::weakly_canonical(base);
   vector<fs::path> cppSystem, cSystem;
   if (!options.includeSystem && !files.empty()) {
     cppSystem = systemPaths("clang++");
@@ -157,9 +158,10 @@ Functions compileTree(const fs::path &root, const Options &options,
           break;
         }
       string compiler = f.extension() == ".c" ? "clang" : "clang++";
-      string cmd = compiler + " -O" + to_string(options.opt) +
+      string cmd = "cd " + quote((e ? e->directory : base).string()) + " && " +
+                   compiler + " -O" + to_string(options.opt) +
                    " -S -emit-llvm -o - ";
-      for (const auto &x : flags(e, f, root))
+      for (const auto &x : flags(e, f, base))
         cmd += quote(x) + " ";
       for (const auto &x : options.extra)
         cmd += quote(x) + " ";
@@ -188,9 +190,9 @@ Functions compileTree(const fs::path &root, const Options &options,
       if (!options.keepGoing)
         throw runtime_error(result.error);
       ++skipped;
-      skippedFiles.push_back(side + "/" + fs::relative(f, root).generic_string());
+      skippedFiles.push_back(side + "/" + fs::relative(f, base).generic_string());
       cerr << "nochange: warning: skipped " << side << "/"
-           << fs::relative(f, root).generic_string()
+           << fs::relative(f, base).generic_string()
            << " (compilation failed): " << result.error << '\n';
       continue;
     }
@@ -212,9 +214,7 @@ Functions compileTree(const fs::path &root, const Options &options,
           }
         }
       }
-      string key = n;
-      if (all.count(key))
-        key = n + " [" + fs::relative(f, root).string() + "]";
+      const string key = n + '\x1f' + fs::relative(f, base).generic_string();
       all[key] = ir;
       fs::path location = f;
       auto definition = result.definitions.find(n);
@@ -226,7 +226,7 @@ Functions compileTree(const fs::path &root, const Options &options,
       location = fs::weakly_canonical(location);
       functionFiles[key] = under(location, project)
                                ? location.lexically_relative(project).generic_string()
-                               : fs::relative(f, root).generic_string();
+                               : fs::relative(f, base).generic_string();
     }
   }
   return all;

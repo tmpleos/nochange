@@ -12,6 +12,7 @@ struct Options {
   std::string before, after, ignore;
   bool json = false, showDiff = false, keepGoing = false, help = false;
   bool includeSystem = false;
+  bool markdown = false, sarif = false, summaryOnly = false;
   unsigned jobs = 1;
   int opt = 2;
   std::vector<std::string> extra;

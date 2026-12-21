@@ -1,6 +1,7 @@
 #include "nochange.h"
 #include <algorithm>
 #include <cstdlib>
+#include <cxxabi.h>
 #include <iostream>
 #include <regex>
 #include <sstream>
@@ -19,6 +20,35 @@ static string jsonEscape(const string &s) {
       o += "\\u00"; o += hex[c >> 4]; o += hex[c & 15];
     } else o += c;
   }
+  return o;
+}
+// C++ symbols are printed demangled; a " [file]" suffix is kept as is.
+static string display(const string &key) {
+  size_t split = key.find(" [");
+  string name = key.substr(0, split);
+  if (name.size() > 1 && name.front() == '"' && name.back() == '"')
+    name = name.substr(1, name.size() - 2);
+  int status = 0;
+  char *plain = name.rfind("_Z", 0) == 0
+                    ? abi::__cxa_demangle(name.c_str(), nullptr, nullptr, &status)
+                    : nullptr;
+  if (plain) {
+    name = plain;
+    free(plain);
+  }
+  return split == string::npos ? name : name + key.substr(split);
+}
+static string markdownCode(const string &s) {
+  string o;
+  for (char c : s) o += c == '|' ? string("\\|") : string(1, c == '`' ? '\'' : c);
+  return "`" + o + "`";
+}
+static string uri(const string &path) {
+  string o;
+  const char *hex = "0123456789ABCDEF";
+  for (unsigned char c : path)
+    if (isalnum(c) || string("-._~/").find(c) != string::npos) o += c;
+    else { o += '%'; o += hex[c >> 4]; o += hex[c & 15]; }
   return o;
 }
 static vector<string> lines(const string &ir) {
@@ -79,6 +109,55 @@ void output(const Result &result, const Functions &before, const Functions &afte
     auto a = afterFiles.find(name), b = beforeFiles.find(name);
     return a != afterFiles.end() ? a->second : b != beforeFiles.end() ? b->second : "";
   };
+  if (options.sarif) {
+    cout << "{\"version\":\"2.1.0\",\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\","
+         << "\"runs\":[{\"tool\":{\"driver\":{\"name\":\"nochange\",\"rules\":["
+         << "{\"id\":\"changed\"},{\"id\":\"added\"},{\"id\":\"removed\"}]}},";
+    if (result.skipped)
+      cout << "\"invocations\":[{\"executionSuccessful\":true,\"toolExecutionNotifications\":[{\"level\":\"warning\",\"message\":{\"text\":\""
+           << result.skipped << " files skipped; comparison is incomplete\"}}]}],";
+    cout << "\"results\":[";
+    bool first = true;
+    for (const auto &[name, state] : status) {
+      if (state == "identical-after-compile") continue;
+      if (!first) cout << ',';
+      first = false;
+      cout << "{\"ruleId\":\"" << state << "\",\"level\":\"warning\",\"message\":{\"text\":\""
+           << jsonEscape(display(name)) << ": compiled code " << state
+           << "\"},\"locations\":[{\"physicalLocation\":{\"artifactLocation\":{\"uri\":\""
+           << uri(file(name)) << "\"}}}]}";
+    }
+    cout << "]}]}" << endl; return;
+  }
+  auto totals = [&] {
+    return to_string(status.size()) + " functions; " + to_string(count("changed")) + " changed, " +
+           to_string(count("added")) + " added, " + to_string(count("removed")) + " removed, " +
+           to_string(count("identical-after-compile")) + " identical; " + to_string(result.skipped) +
+           " skipped files; " + to_string(result.hiddenSystem) + " hidden system-header functions";
+  };
+  if (options.markdown) {
+    cout << "## nochange: " << markdownCode(options.before) << " → " << markdownCode(options.after)
+         << " (-O" << options.opt << ")\n\n" << totals() << "\n";
+    for (const auto &path : result.skippedFiles)
+      cout << "\n- skipped: " << markdownCode(path) << " (compilation failed)";
+    if (!result.skippedFiles.empty()) cout << '\n';
+    if (options.summaryOnly) return;
+    if (result.changed) {
+      cout << "\n| Status | Function | File | Instructions |\n|---|---|---|---|\n";
+      for (const char *section : {"changed", "added", "removed"})
+        for (const auto &[name, state] : status) if (state == section)
+          cout << "| " << state << " | " << markdownCode(display(name)) << " | " << markdownCode(file(name))
+               << " | " << (before.count(name) ? instructions(before.at(name)) : 0) << " → "
+               << (after.count(name) ? instructions(after.at(name)) : 0) << " |\n";
+    }
+    if (options.showDiff)
+      for (const auto &[name, state] : status) if (state == "changed") {
+        cout << "\n~~~~diff\n";
+        fullDiff(display(name), before.at(name), after.at(name));
+        cout << "~~~~\n";
+      }
+    return;
+  }
   if (options.json) {
     cout << "{\"summary\":{";
     bool first = true;
@@ -87,7 +166,9 @@ void output(const Result &result, const Functions &before, const Functions &afte
       first = false;
       cout << '"' << key << "\":" << count(key);
     }
-    cout << ",\"skipped\":" << result.skipped << ",\"hidden_system\":" << result.hiddenSystem << "},\"functions\":[";
+    cout << ",\"skipped\":" << result.skipped << ",\"hidden_system\":" << result.hiddenSystem << '}';
+    if (options.summaryOnly) { cout << '}' << endl; return; }
+    cout << ",\"functions\":[";
     first = true;
     for (const auto &[name, state] : status) {
       if (!first) cout << ',';
@@ -101,14 +182,19 @@ void output(const Result &result, const Functions &before, const Functions &afte
   }
   bool color = isatty(STDOUT_FILENO) && getenv("NO_COLOR") == nullptr;
   cout << "Comparing " << options.before << " -> " << options.after << " (-O" << options.opt << ")\n";
+  if (options.summaryOnly) {
+    for (const auto &path : result.skippedFiles) cout << "skipped: " << path << " (compilation failed)\n";
+    cout << "Summary: " << totals() << '\n';
+    return;
+  }
   for (const char *section : {"changed", "added", "removed"}) {
     cout << "\n" << section << " (" << count(section) << "):\n";
     for (const auto &[name, state] : status) if (state == section) {
-      cout << "  " << name << " — " << file(name) << " (instructions "
+      cout << "  " << display(name) << " — " << file(name) << " (instructions "
            << (before.count(name) ? instructions(before.at(name)) : 0) << " -> "
            << (after.count(name) ? instructions(after.at(name)) : 0) << ")\n";
       if (state == "changed") {
-        if (options.showDiff) fullDiff(name, before.at(name), after.at(name));
+        if (options.showDiff) fullDiff(display(name), before.at(name), after.at(name));
         else shortDiff(before.at(name), after.at(name), color);
       }
     }
@@ -116,8 +202,5 @@ void output(const Result &result, const Functions &before, const Functions &afte
   cout << "\nidentical after compilation: " << count("identical-after-compile") << '\n';
   for (const auto &path : result.skippedFiles) cout << "skipped: " << path << " (compilation failed)\n";
   cout << "system-header functions hidden: " << result.hiddenSystem << '\n';
-  cout << "Summary: " << status.size() << " functions; " << count("changed") << " changed, "
-       << count("added") << " added, " << count("removed") << " removed, "
-       << count("identical-after-compile") << " identical; " << result.skipped
-       << " skipped files; " << result.hiddenSystem << " hidden system-header functions\n";
+  cout << "Summary: " << totals() << '\n';
 }

@@ -48,11 +48,22 @@ nochange --before origin/main --after HEAD --exclude 'vendor/**' -- -Iinclude
 
 Use it in CI: the exit code is 0 when nothing changed, 1 when functions changed, were added or removed, and 2 on error. That makes it a gate for pull requests that claim to be "no functional change".
 
+### Pre-push hook
+
+[`examples/pre-push`](examples/pre-push) blocks a push from a `refactor/*` branch when compiled code differs from `origin/main`. With `nochange` on your `PATH`:
+
+```sh
+cp examples/pre-push .git/hooks/pre-push && chmod +x .git/hooks/pre-push
+```
+
+Add `-- <compile flags>` to the command in the hook if your project needs them.
+
 ## Usage
 
 ```
 nochange --before <dir|git-rev> --after <dir|git-rev>
-         [--json] [--diff] [--keep-going] [--jobs N] [--include-system]
+         [--json | --markdown | --sarif] [--diff | --summary-only]
+         [--keep-going] [--jobs N] [--include-system]
          [--include <glob>] [--exclude <glob>]
          [--opt-level 0..3] [--ignore <regex>]
          [-- <compile flags>]
@@ -61,6 +72,10 @@ nochange --before <dir|git-rev> --after <dir|git-rev>
 - Directories are scanned for `.c`, `.cc`, `.cpp` and `.cxx` files. A `compile_commands.json` in either root supplies that tree's flags, and extra flags after `--` apply to both trees.
 - A git revision (commit or tree) is archived into a temporary directory and removed afterward. Run `nochange` from inside the repository.
 - Human output shows changed IR lines with brief context, source files, and instruction counts. `--diff` prints the full normalized IR diff for each changed function. `--json` prints a machine-readable summary with per-function file and instruction counts.
+- `--summary-only` prints just the counts and any skipped files.
+- `--markdown` prints a table for pull request comments (add `--diff` for IR diffs). `--sarif` prints SARIF 2.1.0 with one file-level result per changed, added or removed function.
+- C++ names are demangled in human, Markdown and SARIF output. JSON names and `--ignore` use the compiler symbol. A name defined in several files is shown as `name [file]`.
+- Compile flags apply from inside each tree, so a relative `-Iinclude` uses that revision's headers.
 - `--jobs N` compiles up to N files at once (default: hardware concurrency; minimum 1). Output order and results are stable across job counts.
 - System-header function definitions are hidden by default; `--include-system` shows them. Human and JSON summaries count hidden definitions across both trees. Functions defined in project headers remain visible.
 - `--include` and `--exclude` are repeatable globs relative to each tree root (`*` and `?` stay within a directory, `**` crosses directories). Includes form a union and excludes win. There is no automatic vendor exclusion.

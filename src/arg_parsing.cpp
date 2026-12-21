@@ -4,8 +4,8 @@
 #include <limits>
 using namespace std;
 string usage() {
-  return "usage: nochange --before <dir|git-rev> --after <dir|git-rev> [--json] "
-         "[--diff] [--keep-going] [--jobs N] [--include-system] [--include <glob>] [--exclude <glob>] "
+  return "usage: nochange --before <dir|git-rev> --after <dir|git-rev> [--json | --markdown | --sarif] "
+         "[--diff | --summary-only] [--keep-going] [--jobs N] [--include-system] [--include <glob>] [--exclude <glob>] "
          "[--opt-level 0..3] [--ignore <regex>] [-- compile flags]\n"
          "       nochange --help\n"
          "Globs match paths relative to each tree root; * and ? match within a "
@@ -28,6 +28,12 @@ Options parseArgs(int argc, char **argv) {
       options.after = value();
     else if (arg == "--json")
       options.json = true;
+    else if (arg == "--markdown")
+      options.markdown = true;
+    else if (arg == "--sarif")
+      options.sarif = true;
+    else if (arg == "--summary-only")
+      options.summaryOnly = true;
     else if (arg == "--diff")
       options.showDiff = true;
     else if (arg == "--include-system")
@@ -67,6 +73,12 @@ Options parseArgs(int argc, char **argv) {
     } else
       throw runtime_error("unknown argument: " + arg);
   }
+  if (options.json + options.markdown + options.sarif > 1)
+    throw runtime_error("use only one of --json, --markdown, --sarif");
+  if (options.showDiff && options.summaryOnly)
+    throw runtime_error("--diff and --summary-only cannot be combined");
+  if (options.sarif && options.summaryOnly)
+    throw runtime_error("--sarif and --summary-only cannot be combined");
   if (!options.help && (options.before.empty() || options.after.empty()))
     throw runtime_error(usage());
   return options;

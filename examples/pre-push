@@ -1,0 +1,13 @@
+#!/bin/sh
+# Block a push from a refactor/* branch if compiled code differs from origin/main.
+# Install: cp examples/pre-push .git/hooks/pre-push && chmod +x .git/hooks/pre-push
+# Set NOCHANGE_BASE to compare against another ref. Skip once: git push --no-verify
+base=${NOCHANGE_BASE:-origin/main}
+zero='^0+$'
+status=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case $local_ref in refs/heads/refactor/*) ;; *) continue ;; esac
+  echo "$local_sha" | grep -Eq "$zero" && continue  # branch deletion
+  nochange --before "$base" --after "$local_sha" --summary-only || status=1
+done
+exit $status

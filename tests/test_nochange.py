@@ -250,6 +250,59 @@ class VerifierTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertEqual(json.loads(result.stdout)['summary'], self.summary(identical=1))
 
+    def test_relative_flags_resolve_inside_each_tree(self):
+        for root, value in ((self.before, 1), (self.after, 2)):
+            (root / 'include').mkdir()
+            (root / 'include' / 'v.h').write_text(f'#define V {value}')
+            (root / 'case.c').write_text('#include <v.h>\nint f(void) { return V; }')
+        result = self.run_rv('--json', '--', '-Iinclude')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['summary'], self.summary(changed=1))
+
+    def test_duplicate_names_pair_by_file(self):
+        for root in (self.before, self.after):
+            (root / 'b.c').write_text('int main(void) { return 2; }')
+        (self.after / 'a.c').write_text('int main(void) { return 1; }')
+        result = self.run_rv('--json')
+        self.assertEqual({f['name']: f['status'] for f in json.loads(result.stdout)['functions']},
+                         {'main [a.c]': 'added', 'main [b.c]': 'identical-after-compile'})
+
+    def write_change(self):
+        (self.before / 'case.cpp').write_text('namespace n { int f(int x) { return x + 1; } }')
+        (self.after / 'case.cpp').write_text('namespace n { int f(int x) { return x + 2; } }')
+
+    def test_demangled_names(self):
+        self.write_change()
+        self.assertIn('n::f(int)', self.run_rv().stdout)
+
+    def test_summary_only(self):
+        self.write_change()
+        human = self.run_rv('--summary-only')
+        self.assertEqual(human.returncode, 1)
+        self.assertIn('1 changed', human.stdout)
+        self.assertNotIn('n::f', human.stdout)
+        payload = json.loads(self.run_rv('--summary-only', '--json').stdout)
+        self.assertEqual(list(payload), ['summary'])
+
+    def test_markdown(self):
+        self.write_change()
+        result = self.run_rv('--markdown')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('| changed | `n::f(int)` | `case.cpp` |', result.stdout)
+
+    def test_sarif(self):
+        self.write_change()
+        result = self.run_rv('--sarif')
+        self.assertEqual(result.returncode, 1)
+        run = json.loads(result.stdout)['runs'][0]
+        self.assertEqual([r['ruleId'] for r in run['results']], ['changed'])
+        location = run['results'][0]['locations'][0]['physicalLocation']
+        self.assertEqual(location['artifactLocation']['uri'], 'case.cpp')
+
+    def test_conflicting_formats(self):
+        for args in (('--json', '--sarif'), ('--diff', '--summary-only'), ('--sarif', '--summary-only')):
+            self.assertEqual(self.run_rv(*args).returncode, 2)
+
 
 if __name__ == '__main__':
     unittest.main()
