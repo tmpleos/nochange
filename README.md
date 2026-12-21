@@ -58,6 +58,25 @@ cp examples/pre-push .git/hooks/pre-push && chmod +x .git/hooks/pre-push
 
 Add `-- <compile flags>` to the command in the hook if your project needs them.
 
+### Use with AI coding agents
+
+An agent that can run shell commands can check its own refactors. Paste this into its instructions file:
+
+```markdown
+## Verifying refactors
+After any change meant to be behavior-preserving, run this before committing:
+
+    nochange --before HEAD --after . --exclude 'build/**' --json -- -Iinclude
+
+(adjust the compile flags for this project)
+
+- Exit 0: compiled code is identical.
+- Exit 1: functions differ. Inspect them with `--diff` in place of `--json`, then fix each one or explain why the change is intended.
+- Exit 2: the comparison failed. Don't claim the refactor is verified.
+
+Don't use `--ignore` or `--exclude` to hide a changed function.
+```
+
 ## Usage
 
 ```
