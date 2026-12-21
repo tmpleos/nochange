@@ -1,6 +1,7 @@
 #pragma once
 #include <filesystem>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 namespace fs = std::filesystem;
@@ -17,6 +18,7 @@ struct Options {
   fs::path repo; // work tree root, set when a side is a git revision
   bool json = false, showDiff = false, keepGoing = false, help = false;
   bool includeSystem = false;
+  std::set<std::string> changedHeaders; // differ in more than comments and layout
   bool markdown = false, sarif = false, summaryOnly = false;
   unsigned jobs = 1;
   int opt = 2;
@@ -37,6 +39,7 @@ std::string usage();
 std::string quote(const std::string &value);
 std::string run(const std::string &command);
 std::string trim(std::string value);
+bool isHeader(const fs::path &path);
 std::vector<Entry> database(const fs::path &root);
 std::vector<std::string> flags(const Entry *entry, const fs::path &file,
                                const fs::path &root);
@@ -45,7 +48,9 @@ std::map<std::string, std::pair<fs::path, int>> definingFiles(const std::string 
 Functions compileTree(const fs::path &root, const Options &options,
                       const std::string &side, int &skipped, int &hiddenSystem,
                       std::map<std::string, Location> &files,
-                      std::vector<std::string> &skippedFiles);
+                      std::vector<std::string> &skippedFiles,
+                      Functions &headerFunctions,
+                      std::map<std::string, Location> &headerFiles);
 Result compare(const Functions &before, const Functions &after,
                const std::string &ignore);
 void output(const Result &result, const Functions &before,

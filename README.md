@@ -108,7 +108,7 @@ nochange --before <dir|git-rev> --after <dir|git-rev>
 - A git revision (commit or tree) is archived into a temporary directory and removed afterward. Run `nochange` from inside the repository.
 - Human output shows changed IR lines with brief context, source files, and instruction counts. `--diff` prints the full normalized IR diff for each changed function. `--json` prints a machine-readable summary with per-function file and instruction counts.
 - Each changed function carries a short hint: `data differs`, `calls differ`, `same lines in a different order`, `only constants differ` or `instructions differ`. It is a triage aid, not an analysis. JSON has it as `reason`.
-- Exported variables and constructor lists are listed next to functions.
+- Exported variables, constructor lists and file-level assembly are listed next to functions.
 - `--summary-only` prints just the counts and any skipped files.
 - `--markdown` prints a table for pull request comments (add `--diff` for IR diffs). `--sarif` prints SARIF 2.1.0 with one file-level result per changed, added or removed function.
 - C++ names are demangled in human, Markdown and SARIF output. JSON names and `--ignore` use the compiler symbol. A name defined in several files is shown as `name [file]`.
@@ -134,6 +134,18 @@ These are feature and bug-fix releases, not pure refactors, so this shows the to
 
 ## Limitations
 
-Headers are checked only through the source files that use them. An inline function, template or macro that nothing uses is not compared; `nochange` warns when headers differ, and exits 2 if there is nothing to compare at all.
+These follow from how the comparison works:
 
-IR equality is sufficient, not necessary, for equivalent behavior. Different IR can still behave identically; the tool reports it as changed. Results are specific to the Clang version, optimization level, target, and compile flags. It compares emitted function definitions, not whole program behavior or linked libraries. It strips debug metadata and compiler-inferred return ranges; source-level contracts represented only in those annotations are outside the comparison. Functions optimized away by Clang do not appear in results. System-header detection uses Clang source locations and its system include paths; functions without a usable definition location remain visible. Cross-translation-unit optimization and conditional build selection are not modeled.
+- IR equality is sufficient, not necessary, for equivalent behavior. Different IR can still behave identically, and the tool reports it as changed.
+- Results hold for the Clang version, optimization level, target and compile flags used. To cover several build configurations, run once per set of flags.
+- Each source file is compiled separately. Linking, link-time optimization and linked libraries are not compared.
+- A macro that nothing expands and a template that nothing instantiates produce no code, so they are not compared. `nochange` warns when macros or templates in a header change.
+
+Also worth knowing:
+
+- Functions in a changed header that no source file emits are compiled on their own and compared if both sides have them. A header that does not compile on its own is reported on stderr and not checked this way.
+- Debug metadata and compiler-inferred return ranges are stripped. Source-level contracts expressed only there are outside the comparison.
+- Unused `static` code in source files is removed by the optimizer and does not appear.
+- System-header detection uses Clang source locations and system include paths. Functions without a usable definition location remain visible.
+
+[`tests/mutate.py`](tests/mutate.py) makes small edits to a C file and lists any that change the object file while `nochange` reports no change.

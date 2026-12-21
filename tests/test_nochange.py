@@ -335,16 +335,39 @@ class VerifierTests(unittest.TestCase):
                 result = self.run_rv('--json')
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 
-    def test_unused_header_code_warns(self):
-        for root, value in ((self.before, 1), (self.after, 2)):
-            (root / 'x.h').write_text(f'static inline int u(void){{return {value};}}')
-        empty = self.run_rv()
-        self.assertEqual(empty.returncode, 2, empty.stdout)
+    def test_unused_header_code(self):
+        def write(root, header, name='x.h'):
+            (root / name).write_text(header)
         for root in (self.before, self.after):
             (root / 'case.c').write_text('#include "x.h"\nint f(void){return 0;}')
-        warned = self.run_rv()
-        self.assertEqual(warned.returncode, 0, warned.stderr)
-        self.assertIn('headers differ', warned.stderr)
+        write(self.before, 'static inline int u(int x){return x+1;}')
+        write(self.after, 'static inline int u(int x){return x+2;}')
+        changed = self.run_rv()
+        self.assertEqual(changed.returncode, 1, changed.stdout + changed.stderr)
+        self.assertIn('u \u2014 x.h', changed.stdout)
+        # Comments, a renamed local and a new unused helper compile to nothing.
+        write(self.after, '// note\nstatic inline int u(int y){return y+1;}\nstatic inline int n(void){return 9;}')
+        same = self.run_rv()
+        self.assertEqual(same.returncode, 0, same.stdout + same.stderr)
+        self.assertEqual(same.stderr, '')
+        write(self.before, '#define K 1')
+        write(self.after, '#define K 2')
+        macro = self.run_rv()
+        self.assertIn('Unused ones are not checked', macro.stderr)
+
+    def test_header_only_library(self):
+        (self.before / 'x.hpp').write_text('inline int u(int x){return x+1;}')
+        (self.after / 'x.hpp').write_text('inline int u(int x){return x+2;}')
+        result = self.run_rv()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+    def test_attributes_and_module_assembly(self):
+        for before, after in (('int f(void){return 1;}', '__attribute__((noinline)) int f(void){return 1;}'),
+                              ('asm(".set K, 1"); int f(void){return 0;}', 'asm(".set K, 2"); int f(void){return 0;}')):
+            with self.subTest(after=after):
+                (self.before / 'case.c').write_text(before)
+                (self.after / 'case.c').write_text(after)
+                self.assertEqual(self.run_rv().returncode, 1)
 
     def test_reason(self):
         _, payload = self.case('int f(int x){return x+1;}', 'int f(int x){return x+2;}',

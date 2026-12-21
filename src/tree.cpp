@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <atomic>
 #include <thread>
@@ -142,6 +143,31 @@ static string rebase(const string &value, const fs::path &repo,
   moved = moved.lexically_normal();
   return fs::exists(moved) ? value.substr(0, at) + moved.string() : value;
 }
+bool isHeader(const fs::path &p) {
+  return p.extension() == ".h" || p.extension() == ".hh" ||
+         p.extension() == ".hpp" || p.extension() == ".hxx";
+}
+// Compile a header on its own, keeping the functions nothing uses: emit them
+// unoptimized, make them externally visible, then optimize.
+static string headerIR(const string &command, const string &compiler, int opt) {
+  string ir = run(command);
+  static const regex hidden("(^|\n)define (internal|private|available_externally) ");
+  static const regex discardable("(^|\n)define linkonce_odr ");
+  ir = regex_replace(ir, hidden, "$1define ");
+  ir = regex_replace(ir, discardable, "$1define weak_odr ");
+  char pattern[] = "/tmp/nochange-ir-XXXXXX";
+  int fd = mkstemp(pattern);
+  if (fd < 0)
+    throw runtime_error("cannot create temporary file");
+  close(fd);
+  struct Remove {
+    const char *path;
+    ~Remove() { ::unlink(path); }
+  } remove{pattern};
+  ofstream(pattern) << ir;
+  return run(compiler + " -O" + to_string(opt) +
+             " -Wno-override-module -S -emit-llvm -o - -x ir " + quote(pattern));
+}
 struct Compiled {
   Functions funcs;
   map<string, pair<fs::path, int>> definitions;
@@ -149,7 +175,8 @@ struct Compiled {
 };
 Functions compileTree(const fs::path &root, const Options &options,
                       const string &side, int &skipped, int &hiddenSystem,
-                      map<string, Location> &functionFiles, vector<string> &skippedFiles) {
+                      map<string, Location> &functionFiles, vector<string> &skippedFiles,
+                      Functions &headerFunctions, map<string, Location> &headerFiles) {
   Functions all;
   auto db = database(root);
   if (db.empty() && !options.repo.empty())
@@ -251,6 +278,68 @@ Functions compileTree(const fs::path &root, const Options &options,
         functionFiles[key] = {location.lexically_relative(project).generic_string(), line};
       else
         functionFiles[key] = {fs::relative(f, base).generic_string(), 0};
+    }
+  }
+  if (options.changedHeaders.empty())
+    return all;
+  vector<fs::path> headers;
+  auto excluded = patterns(options.exclude);
+  for (auto it = fs::recursive_directory_iterator(
+           base, fs::directory_options::skip_permission_denied);
+       it != fs::recursive_directory_iterator(); ++it) {
+    const string name = it->path().filename().string();
+    if (it->is_directory() && (name == ".git" || name.rfind(".nochange-", 0) == 0)) {
+      it.disable_recursion_pending();
+      continue;
+    }
+    if (it->is_regular_file() && isHeader(it->path()) &&
+        options.changedHeaders.count(fs::relative(it->path(), base).generic_string()) &&
+        !matches(fs::relative(it->path(), base).generic_string(), excluded))
+      headers.push_back(it->path());
+  }
+  sort(headers.begin(), headers.end());
+  const Entry *e = db.empty() ? nullptr : &db.front();
+  for (const auto &h : headers) {
+    const string relative = fs::relative(h, base).generic_string();
+    auto compile = [&](const string &compiler, const string &language) {
+      string cmd = "cd " + quote((e ? moved(e->directory.string()) : base.string())) + " && " +
+                   compiler + " -O" + to_string(options.opt) +
+                   " -femit-all-decls -Xclang -disable-llvm-passes -S -emit-llvm -o - ";
+      for (const auto &x : flags(e, h, base))
+        cmd += quote(moved(x)) + " ";
+      for (const auto &x : options.extra)
+        cmd += quote(x) + " ";
+      cmd += "-gline-tables-only -x " + language + " " + quote(h.string());
+      return headerIR(cmd, compiler, options.opt);
+    };
+    string ir;
+    try {
+      if (h.extension() == ".h") {
+        try {
+          ir = compile("clang", "c");
+        } catch (const exception &) {
+          ir = compile("clang++", "c++");
+        }
+      } else
+        ir = compile("clang++", "c++");
+    } catch (const exception &) {
+      cerr << "nochange: warning: " << side << "/" << relative
+           << " does not compile on its own; unused code in it is not checked\n";
+      continue;
+    }
+    auto definitions = definingFiles(ir);
+    for (auto &[n, text] : functions(ir)) {
+      auto definition = definitions.find(n);
+      if (definition == definitions.end())
+        continue;
+      fs::path where = definition->second.first;
+      if (where.is_relative())
+        where = (e ? fs::path(moved(e->directory.string())) : base) / where;
+      if (fs::weakly_canonical(where) != fs::weakly_canonical(h))
+        continue;
+      const string key = n + '\x1f' + relative;
+      headerFunctions[key] = text;
+      headerFiles[key] = {relative, definition->second.second};
     }
   }
   return all;

@@ -113,8 +113,35 @@ static string withData(const string &text, const map<string, string> &globals,
   return out + text.substr(pos);
 }
 
+// Replace "#N" with what group N says: the numbers shift between builds.
+static string withAttributes(const string &line, const map<string, string> &groups) {
+  static const regex token(R"re(c"[^"]*"|"[^"]*"| #([0-9]+))re");
+  string out;
+  size_t pos = 0;
+  for (sregex_iterator i(line.begin(), line.end(), token), e; i != e; ++i) {
+    if (!(*i)[1].matched) continue;
+    auto it = groups.find((*i)[1]);
+    if (it == groups.end()) continue;
+    out += line.substr(pos, i->position() - pos) + " {" + it->second + "}";
+    pos = i->position() + i->length();
+  }
+  return out + line.substr(pos);
+}
+
 map<string, string> functions(const string &ir) {
-  map<string, string> out, globals;
+  map<string, string> out, globals, groups, attributes;
+  static const regex group("^attributes #([0-9]+) = \\{ (.*) \\}$");
+  {
+    istringstream all(ir);
+    for (string l; getline(all, l);) {
+      smatch g;
+      if (l.rfind("attributes #", 0) == 0 && regex_match(l, g, group))
+        groups[g[1]] = g[2];
+    }
+  }
+  static const regex ownGroup(" #([0-9]+)(?=[^\"]*\\{$)");
+  string assembly;
+  bool inAssembly = false;
   istringstream in(ir);
   string line, body, name;
   bool inside = false;
@@ -128,22 +155,34 @@ map<string, string> functions(const string &ir) {
         name = m[1];
         body = line + "\n";
         inside = true;
+        smatch g;
+        if (regex_search(line, g, ownGroup) && groups.count(g[1]))
+          attributes[name] = "attributes " + groups.at(g[1]) + "\n";
+      } else if (line.rfind("module asm", 0) == 0) {
+        // Newer Clang lists the text on the indented lines that follow.
+        assembly += "module asm " + trim(line.substr(10)) + "\n";
+        inAssembly = true;
+      } else if (inAssembly && line.rfind("    \"", 0) == 0) {
+        assembly += "module asm " + trim(line) + "\n";
       } else if (regex_match(line, m, global)) {
         globals[m[1]] = regex_replace(string(m[2]), metadata, "");
       }
     } else {
-      body += line + "\n";
+      // Call sites carry attribute groups too.
+      body += (line.find(" #") == string::npos ? line : withAttributes(line, groups)) + "\n";
       if (trim(line) == "}") {
         out[name] = normalize(body);
         inside = false;
       }
     }
   }
-  for (auto &[_, text] : out) {
+  for (auto &[function, text] : out) {
     string appended;
     set<string> seen;
-    text = withData(text, globals, appended, seen) + appended;
+    text = withData(text, globals, appended, seen) + appended + attributes[function];
   }
+  if (!assembly.empty())
+    out["module asm"] = assembly;
   // Exported data, and the constructor lists, matter even if nothing here uses them.
   static const regex local("^(private|internal|external|extern_weak|linkonce|linkonce_odr|available_externally) .*");
   for (const auto &[global_name, value] : globals) {

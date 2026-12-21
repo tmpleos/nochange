@@ -66,7 +66,8 @@ static int instructions(const string &ir) {
   int count = 0;
   static const regex label(R"(^[-%A-Za-z$._0-9]+:)");
   for (const auto &line : lines(ir))
-    if (!line.empty() && line != "}" && line[0] != '@' && !regex_search(line, label) && line.rfind("define ", 0) != 0)
+    if (!line.empty() && line != "}" && line[0] != '@' && line.rfind("attributes ", 0) != 0 &&
+        line.rfind("module asm ", 0) != 0 && !regex_search(line, label) && line.rfind("define ", 0) != 0)
       ++count;
   return count;
 }
@@ -80,6 +81,11 @@ static string reason(const string &before, const string &after) {
   };
   auto a = part(before, false), b = part(after, false);
   if (a == b) return "data differs";
+  auto code = [](vector<string> v) {
+    v.erase(remove_if(v.begin(), v.end(), [](const string &l) { return l.rfind("attributes ", 0) == 0; }), v.end());
+    return v;
+  };
+  if (code(a) == code(b)) return "attributes differ";
   // Literals are written inline as {definition}.
   auto stripData = [](vector<string> v) {
     for (auto &line : v) {
